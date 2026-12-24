@@ -431,7 +431,8 @@ function buildOptions() {
     },
     trimAutoWhitespace: !!s.trimAutoWhitespace,
     insertFinalNewline: !!s.insertFinalNewline,
-    scrollBeyondLastLine: false,
+    /* 打字机模式要能让最后一行也居中 -> 允许滚过末行 */
+    scrollBeyondLastLine: !!s.typewriter,
     smoothScrolling: true,
     /* Ctrl + 滚轮缩放我们自己实现（见 registerWheelZoom），关掉 Monaco 自带的那套 */
     mouseWheelZoom: false,
@@ -624,17 +625,46 @@ function visibleText(text, scan) {
 
 /* --------------------------------------------------------------- 打字机 */
 
-/** 打字机模式：让光标所在行停在视窗靠上位置 */
-function centerCursor() {
+/*
+ * 打字机模式：光标在视窗里的「上下相对位置」是固定的。
+ *   · 打开（或在设置里打开）时：光标行放到视窗正中；
+ *   · 之后编辑（光标上下移动）时：这个相对位置不变，scrollTop 跟着走；
+ *   · 用户自己滚了一下：以滚动后光标所在的位置为新的「相对位置」，接着固定它。
+ *
+ * 锚点 typewriterAnchor = 光标行顶到视口顶的距离（px）。
+ */
+let typewriterAnchor = null;
+let typewriterApplying = false;
+
+function typewriterMetrics() {
+  const li = editor && editor.getLayoutInfo ? editor.getLayoutInfo() : null;
+  const lineHeight =
+    (li && li.lineHeight) || (editor.getOption(monaco.editor.EditorOption.lineHeight) || 24);
+  return { height: li ? li.height : 0, lineHeight };
+}
+
+/** 把光标行滚到锚点位置（锚点为空时默认正中） */
+function typewriterFollow() {
   if (!editor) return;
   const pos = editor.getPosition();
   if (!pos) return;
-  const lineHeight = editor.getOption(monaco.editor.EditorOption.lineHeight) || 24;
-  const visible = editor.getVisibleRanges()[0];
-  if (!visible) return;
-  const visibleLines = visible.endLineNumber - visible.startLineNumber + 1;
-  const target = editor.getTopForLineNumber(pos.lineNumber) - visibleLines * lineHeight * 0.35;
-  editor.setScrollTop(Math.max(0, target));
+  const m = typewriterMetrics();
+  if (!m.height) return;
+  const anchor = typewriterAnchor == null ? (m.height - m.lineHeight) / 2 : typewriterAnchor;
+  const target = editor.getTopForLineNumber(pos.lineNumber) - anchor;
+  typewriterApplying = true;
+  try {
+    editor.setScrollTop(Math.max(0, target));
+  } finally {
+    typewriterApplying = false;
+  }
+}
+
+/** 打开打字机模式：锚点设为正中 → 光标上下位置到中间 */
+function typewriterCenter() {
+  const m = typewriterMetrics();
+  typewriterAnchor = (m.height - m.lineHeight) / 2;
+  typewriterFollow();
 }
 
 /* ----------------------------------------------------------------- 统计 */
@@ -1107,7 +1137,7 @@ function createEditor(text, eol) {
   });
 
   editor.onDidChangeCursorSelection(() => {
-    if (settings && settings.typewriter) centerCursor();
+    if (settings && settings.typewriter) typewriterFollow();
     /* 光标换到别的块 -> 重新算 markdown 的「露出源码」范围 */
     const p = editor.getPosition ? editor.getPosition() : null;
     const line = p ? p.lineNumber : -1;
@@ -1118,6 +1148,17 @@ function createEditor(text, eol) {
     pushStats();
   });
 
+  /* 用户自己滚了一下 → 把「光标在视窗里的位置」重新记成锚点，之后编辑就固定在这个高度 */
+  editor.onDidScrollChange((e) => {
+    if (!settings || !settings.typewriter) return;
+    if (typewriterApplying) return;
+    if (!e.scrollTopChanged) return;
+    const pos = editor.getPosition();
+    if (!pos) return;
+    typewriterAnchor = editor.getTopForLineNumber(pos.lineNumber) - editor.getScrollTop();
+  });
+
+  if (settings && settings.typewriter) typewriterCenter();
   pushStats();
 }
 
@@ -1153,7 +1194,8 @@ window.addEventListener('message', (event) => {
       applyTheme();
       refreshMarkdown();
       syncPanel();
-      if (settings.typewriter) centerCursor();
+      if (settings.typewriter) typewriterCenter();
+      else typewriterAnchor = null;
       break;
     }
     default:

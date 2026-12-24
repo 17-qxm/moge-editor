@@ -398,6 +398,30 @@ const PROBE_REVEAL_READ = `(() => {
   };
 })()`;
 
+/** 打字机模式：打开 → 光标居中；编辑 → 相对位置不变；手动滚 → 用新位置当锚点 */
+const PROBE_TYPEWRITER = `(async () => {
+  const e = window.__mogeEditor;
+  const m = e.getModel();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  m.setValue(Array.from({ length: 200 }, (_, i) => '第 ' + i + ' 行').join('\\n'));
+  window.postMessage({ type: 'settings', settings: Object.assign({}, window.__mogeSettings, { typewriter: true }), themeKind: 'light' }, '*');
+  await sleep(400);
+  e.setPosition({ lineNumber: 100, column: 1 });
+  await sleep(300);
+  const li = e.getLayoutInfo();
+  const lh = e.getRawOptions().lineHeight || 30;
+  const rel1 = e.getTopForLineNumber(100) - e.getScrollTop();
+  const centered = Math.abs(rel1 - (li.height - lh) / 2) <= 3;
+  e.setScrollTop(e.getScrollTop() + 120);
+  await sleep(300);
+  const relAfterScroll = e.getTopForLineNumber(100) - e.getScrollTop();
+  e.setPosition({ lineNumber: 101, column: 1 });
+  await sleep(300);
+  const rel2 = e.getTopForLineNumber(101) - e.getScrollTop();
+  const stays = Math.abs(rel2 - relAfterScroll) <= 2;
+  return { centered, rel1, half: (li.height - lh) / 2, relAfterScroll, rel2, stays };
+})()`;
+
 module.exports = {
   SAMPLE,
   SETTINGS,
@@ -417,4 +441,5 @@ module.exports = {
   PROBE_REVEAL_OUT,
   PROBE_REVEAL_HEAD,
   PROBE_REVEAL_READ,
+  PROBE_TYPEWRITER,
 };

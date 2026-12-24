@@ -16,7 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow } = require('electron');
-const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ } = require('./harness.js');
+const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ, PROBE_TYPEWRITER } = require('./harness.js');
 
 /** #rrggbb -> rgb(r, g, b) */
 function hexToRgb(hex) {
@@ -353,6 +353,18 @@ app.whenReady().then(async () => {
           fail('展开态按钮右上角圆角没和卡片对齐（应为 12px）: ' + JSON.stringify(panelVisual.button));
         }
       }
+
+      /* 打字机模式：打开 → 光标居中；编辑 → 相对位置不变；手动滚 → 用新位置当锚点 */
+      const tw = await win.webContents.executeJavaScript(PROBE_TYPEWRITER);
+      if (!tw || !tw.centered) fail('打字机模式：打开后光标没有到垂直中间: ' + JSON.stringify(tw));
+      if (!tw || !tw.stays) fail('打字机模式：编辑后相对位置变了: ' + JSON.stringify(tw));
+
+      /* 恢复普通设置 + 原样本文本，再截图 */
+      await win.webContents.executeJavaScript(
+        "window.postMessage({type:'settings', settings:window.__mogeSettings, themeKind:'light'}, '*');"
+      );
+      await win.webContents.executeJavaScript(PROBE_MARKDOWN_SET);
+      await new Promise((r) => setTimeout(r, 400));
 
       if (shotPath) {
         /* 隐藏窗口的合成帧有滞后（约 2 秒）：反复截，直到两帧一致再落盘 */
