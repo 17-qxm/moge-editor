@@ -156,10 +156,11 @@ code --install-extension moge-editor-0.2.0.vsix
 - 字数统计按**可见文本**算（链接地址那种尾巴不算字）；
 - 实现：`lib/markdown.js`（扫描器，Node 侧共用一份）+ `media/markdown-view.js`（翻译成 Monaco 装饰）+ `media/markdown.css`（样式）。
 
-**Typora 式编辑**：光标进入哪个块，**那个块就露出 markdown 源码**（`# `、`**`、`> `、
-围栏、表格分隔行……全回来），可以直接改；光标移开，标记又藏回去变回渲染态。
+**Typora 式编辑**：**光标所在的那一行**才露出 markdown 源码（`# `、`**`、`> `、围栏、
+表格分隔行……），可以直接改；光标移开，标记又藏回去变回渲染态。**只动这一行** ——
+三行连着的 `**…**` 段里，光标点到一行，不会把三行的 `**` 一起变出来。
 实现：`refreshMarkdown()` 把 `caretOffset`（`model.getOffsetAt(editor.getPosition())`）
-传进 `applyMarkdown`；光标所在块内的 `hide()` 全部跳过（`b.setReveal(true)`），
+传进 `applyMarkdown` 得到 `caretLine`；`b.setRevealLine(caretLine)` 让该行的 `hide()` 跳过，
 `onDidChangeCursorSelection` 里光标换行就重算。
 
 **编辑小逻辑**：打一个反引号 `` ` `` → 自动补成一对 `` `` ``（光标在中间，直接写行内代码）；
@@ -312,7 +313,8 @@ code --install-extension moge-editor-0.2.0.vsix
 - `moge.contentWidth = 0` → 不限宽，正文铺满。
 - **居中不算行号那一块**：行号在左侧占 `contentLeft` px，右边补同样的空白
   → 正文列左移 `contentLeft/2`（`--moge-gutter-shift`，`onDidLayoutChange` 时重算），
-  这样**文字区**的中心才是视口中心。
+  这样**文字区**的中心才是整个编辑器（视口）的中心。**尺寸允许**（`innerWidth - columnWidth >= contentLeft`）
+  才这么挪；窗口不够宽就保持 50% 居中，`resize` / 拖宽时重算。
 
 ### 自定义编辑器 + 双向同步
 

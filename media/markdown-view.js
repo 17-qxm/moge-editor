@@ -165,6 +165,12 @@
         this.reveal = !!v;
       },
 
+      /* 光标所在的行：只这一行的 hide() 不生效（同一段里其它行照常渲染） */
+      revealLine: -1,
+      setRevealLine: function (lineNumber) {
+        this.revealLine = isNum(lineNumber) ? lineNumber : -1;
+      },
+
       /* 上样式 */
       style: function (start, end, className, base) {
         push(start, end, className, base);
@@ -190,6 +196,7 @@
       /* 隐藏一段 */
       hide: function (start, end, base) {
         if (this.reveal) return;
+        if (this.revealLine >= 0 && ctx.lineOf(start) === this.revealLine) return;
         push(start, end, 'moge-md-hide', (base || 'moge-md') + '-hide');
       },
 
@@ -536,39 +543,28 @@
     var ctx = createContext(model);
     var b = createBuilder(ctx);
 
-    /* 光标所在的块：这个块要「露出源码」（Typora 式编辑） */
+    /*
+     * 光标所在的行：只有这一行「露出源码」（Typora 式编辑）。
+     * 以前是整个块都露出 —— 一个段里连着三行 **加粗**，光标点到一行，
+     * 三行的 ** 会一起冒出来（其它行也跟着变）。改成按行，就只动光标这一行。
+     */
     var caret = isNum(options.caretOffset) ? options.caretOffset : -1;
-    var caretBlock = null;
-    if (caret >= 0) {
-      for (var k = 0; k < blocks.length; k++) {
-        var bk = blocks[k];
-        if (bk && isNum(bk.start) && isNum(bk.end) && caret >= bk.start && caret <= bk.end) {
-          caretBlock = bk;
-          break;
-        }
-      }
-    }
+    var caretLine = caret >= 0 ? ctx.lineOf(caret) : -1;
 
+    b.setRevealLine(caretLine);
     for (var i = 0; i < blocks.length; i++) {
-      b.setReveal(!!caretBlock && caretBlock === blocks[i]);
       try {
         applyBlock(b, ctx, blocks[i]);
       } catch (_) {
         /* 一块出问题不影响其它块 */
       }
-      b.setReveal(false);
     }
     for (var j = 0; j < inlines.length; j++) {
-      var il = inlines[j];
-      b.setReveal(
-        !!(caretBlock && il && il.markerStart >= caretBlock.start && il.markerEnd <= caretBlock.end)
-      );
       try {
         applyInline(b, ctx, inlines[j]);
       } catch (_) {
         /* 同上 */
       }
-      b.setReveal(false);
     }
 
     /* 3. 换掉上一批装饰 */

@@ -251,6 +251,39 @@ app.whenReady().then(async () => {
       await win.webContents.executeJavaScript(PROBE_REVEAL_OUT);
       await waitRevealRead((r) => r && !r.hasRawBold && !r.hasRawHash);
 
+      /* 三行连着的 ** 块：光标在哪行，只露那一行的 **（不是整块一起变） */
+      await win.webContents.executeJavaScript(
+        "(() => { const m=window.__mogeEditor.getModel(); m.setValue('**第一行**\\n**第二行**\\n**第三行**'); window.__mogeRefreshMarkdown(); window.__mogeEditor.setPosition({lineNumber:2,column:3}); })()"
+      );
+      const read3 = () =>
+        win.webContents.executeJavaScript(
+          "JSON.stringify([...document.querySelectorAll('.monaco-editor .view-line')].slice(0,3).map((l)=>l.innerText))"
+        );
+      let three = '[]';
+      for (let i = 0; i < 30; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        three = await read3();
+        if (three.includes('**第二行**')) break;
+      }
+      const t3 = JSON.parse(three);
+      if (!(t3[1] === '**第二行**' && t3[0] === '第一行' && t3[2] === '第三行')) {
+        fail('多行 ** 块：光标在第 2 行时不是只露这一行的源码: ' + three);
+      }
+
+      await win.webContents.executeJavaScript("window.__mogeEditor.setPosition({lineNumber:1,column:2})");
+      for (let i = 0; i < 30; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        three = await read3();
+        if (three.includes('**第一行**')) break;
+      }
+      const t3b = JSON.parse(three);
+      if (!(t3b[0] === '**第一行**' && t3b[1] === '第二行' && t3b[2] === '第三行')) {
+        fail('多行 ** 块：光标移到第 1 行后只有第 1 行露源码: ' + three);
+      }
+
+      await win.webContents.executeJavaScript(PROBE_MARKDOWN_SET);
+      await new Promise((r) => setTimeout(r, 300));
+
       /* 围栏代码块：整行底色（.moge-md-codeblock-line）、首尾圆角、等宽字体 */
       const cb = await win.webContents.executeJavaScript(PROBE_CODEBLOCK);
       if (!cb || cb.count < 5) fail('围栏代码块没有整行样式的行: ' + JSON.stringify(cb));

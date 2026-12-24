@@ -1355,6 +1355,7 @@ function createFrame(host) {
   }
   window.addEventListener('mousemove', onMove);
   window.addEventListener('mouseup', onUp);
+  window.addEventListener('resize', () => applyGutterShift());
 
   return editorHost;
 }
@@ -1363,6 +1364,7 @@ function applyColumnWidth(px) {
   const max = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(px)));
   columnWidth = max;
   if (frame) frame.style.width = max + 'px';
+  if (typeof applyGutterShift === 'function') applyGutterShift();
 }
 
 /**
@@ -1373,7 +1375,10 @@ function applyGutterShift() {
   if (!frame || !editor) return;
   const li = editor.getLayoutInfo ? editor.getLayoutInfo() : null;
   const g = li ? li.contentLeft || 0 : 0;
-  frame.style.setProperty('--moge-gutter-shift', Math.round(g / 2) + 'px');
+  /* 尺寸允许（除正文列外还放得下行号那一块）才往左挪；不够就保持 50% 居中 */
+  const room = window.innerWidth - columnWidth;
+  const shift = room >= g ? g / 2 : 0;
+  frame.style.setProperty('--moge-gutter-shift', Math.round(shift) + 'px');
 }
 
 function readState() {
