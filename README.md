@@ -1,240 +1,146 @@
 # 墨阁编辑器（VS Code 扩展）
 
-把仓库里**打过补丁的 Monaco** 做成 VS Code 的自定义编辑器，供 `.txt` / `.md` 使用。
+**让 VS Code 自己变成一个能安心写字的编辑器。**
 
-只保留「编辑器」这一件事：**小说、章节、作品管理一概不做**。
-
-核心是那个原生补丁 —— `editor.justifyWrappedLines`：**满行两端对齐**。
-不是 CSS 取巧，而是在 Monaco 渲染层把满行拉伸到右边界齐平（除段落末行），
-光标、选区、查找高亮的位置天然正确。
+> 零依赖：不自带编辑器内核，不引入任何 npm 包。
+> VS Code 的编辑器本来就是 Monaco，扩展只负责把它调成写作向。
 
 ---
 
-## 安装 / 运行
+## 为什么这样设计
 
-```bash
-cd vscode-extension
-npm install          # 装 vsce（打包用）
-npm run sync         # 把打补丁的 Monaco 同步进 media/（仓库里已有产物时会覆盖）
-npm run verify       # 离线自检（不启动 VS Code）
-npm run check:webview  # 真浏览器（Electron）跑一遍 webview 侧并量 DOM
-```
+早期版本把「打过补丁的 Monaco」（含满行两端对齐）整份塞进 webview 里跑，
+4.6MB 的内核、要自己同步版本、打包体积大。
 
-开发模式加载（推荐先用这个试）：
+现在改成：**用 VS Code 自己的编辑器**，扩展只做三件事——
 
-```bash
-code --extensionDevelopmentPath=D:/code/writer/vscode-extension
-```
+1. 把 VS Code 的**原生设置**调成写作向（写进语言级设置 `[markdown]` / `[plaintext]`）；
+2. 提供原生 API 能做的写作功能（打字机模式、字数统计、清除段首空格……）；
+3. 附带两套配色主题（墨阁白昼 / 墨阁黑夜）。
 
-打包成 `.vsix`：
+好处：没有第二套内核、不用管 Monaco 版本、扩展本体只有 **16KB**，
+而且所有排版项都能在 VS Code 的设置界面里逐项微调 —— 不需要经过我们。
 
-```bash
-npm run package      # 产物在 vscode-extension/*.vsix
-code --install-extension moge-editor-0.1.0.vsix
-```
+## 功能
 
-> `media/monaco/` 里的 Monaco 来自仓库的 `public/vendor/monaco/`，
-> 也就是 `npm run build:monaco` 打过补丁的那份产物。
-> 升级 monaco 后请在仓库根目录跑 `npm run build:monaco`，再回本目录 `npm run sync`。
+### 1. 写作排版（一键套用 / 撤销）
+
+命令：**墨阁：应用写作排版到 .md / .txt**（撤销：**墨阁：撤销写作排版**）。
+第一次打开 `.md` / `.txt` 时会主动问你要不要套用。
+
+套用的是这些 VS Code 原生设置（以 `[markdown]` / `[plaintext]` 语言级覆盖写入）：
+
+| 项 | 值 |
+| --- | --- |
+| 自动换行 | `on`，**续行不缩进**（`wrappingIndent: none`）、`advanced` 策略 |
+| 中文分词符 | `，。！？；：、（）【】《》〈〉“”‘’…—～` 并上 ASCII 分词集（双击能选中整段中文） |
+| 引号 / 括号自动配对 | `never`（中文里手打「」更准） |
+| 自动包裹 / 括号匹配 / 括号配色 | `never` / `never` / 关 |
+| 补全、提示、hover、内联提示、代码镜头 | 全关 |
+| minimap、字形边距、概览标尺、装饰线 | 全关 |
+| 当前行高亮 | `line`；选区高亮、词条高亮 | 关 |
+| 光标 | 平滑闪烁 + 平滑移动动画 |
+| 滚动 | 平滑滚动、不滚过末行、缩略条 10px |
+| 字体 | 宋体族（`Songti SC` → `Source Han Serif SC` → `Noto Serif CJK SC` → `STSong` → `SimSun`） |
+| 字号 / 行高 | 16px / 1.85 倍（可在设置里改） |
+| 缩进 | Tab 插 4 个空格（可改成制表符 / 2 / 8） |
+| 粘性滚动 | 开 |
+
+### 2. 打字机模式
+
+命令 **墨阁：切换打字机模式**（`Ctrl+Alt+T`）：光标所在行始终停在视窗靠上位置，
+写长文时视线不用跟着跑。
+
+### 3. 字数统计（状态栏）
+
+状态栏右侧常驻 **字数**，口径与网页版一致：**汉字逐字计 1，英文 / 数字按词计 1，标点与空白不计**。
+
+- 有选区时显示 `选 N`；
+- 设了每日目标（`moge.dailyGoal`）时显示 `今日 320/1000`，达标后状态栏变黄；
+- 悬浮展开：字数 / 字符数 / 段落数 / 行数 / 今日新增；
+- 命令 **墨阁：查看字数统计**（`Ctrl+Alt+W`）。
+
+「今日新增」按「文件 × 日期」记在扩展的全局状态里，只累计净增加。
+
+### 4. 清除段首空格
+
+命令 **墨阁：清除段首空格**：把每一行行首的空格 / 制表符 / 全角空格去掉（真删文件内容）。
+
+### 5. 配色主题
+
+内置 **墨阁白昼** / **墨阁黑夜** 两套主题（编辑器配色 + 侧边栏 + 活动栏）。
+命令 **墨阁：切换主题** 在「跟随 VS Code / 白昼 / 黑夜」之间轮换。
+
+### 6. 编辑器右上角的设置按钮
+
+打开 `.md` / `.txt` 时，编辑器标题栏右上角会出现一个**齿轮**，
+点一下直接跳到 VS Code 的设置页并过滤到「墨阁编辑器」。
 
 ---
 
-## 怎么用
+## 安装
 
-### 1. 换用墨阁编辑器
+从源码打包（零依赖，不需要 vsce）：
 
-对任意 `.txt` / `.md` 文件：
+```bash
+git clone https://github.com/17-qxm/moge-editor.git
+cd moge-editor
+npm run package          # 产出 moge-editor-0.2.0.vsix
+code --install-extension moge-editor-0.2.0.vsix
+```
 
-- 右键标签页 → **重新打开编辑器方式…（Reopen Editor With…）** → 选 **墨阁编辑器**；
-- 或者一条命令搞定：**墨阁：把 .md / .txt 的默认编辑器设为墨阁**（命令面板 `Ctrl+Shift+P`），
-  它会写 `workbench.editorAssociations`：
+开发模式加载：
 
-  ```jsonc
-  "workbench.editorAssociations": {
-    "*.md": "moge.editor",
-    "*.txt": "moge.editor"
-  }
-  ```
+```bash
+code --extensionDevelopmentPath=D:/path/to/moge-editor
+```
 
-### 2. 写作向的默认手感
+自检：
 
-打开就是「能安心写字」的状态：
+```bash
+npm run verify           # 离线自检（桩 VS Code API，不启动 VS Code）
+```
 
-| 项 | 默认 |
-| --- | --- |
-| 正文列 | **居中定宽**（默认 780px），左右两条边缘可以拖拽调宽窄，**双击把手复位** |
-| 自动换行 | 开，且**续行不缩进**（左右边界都齐平） |
-| 满行两端对齐 | **开**（满行拉齐右边界，段落末行仍左对齐） |
-| 中文断行 | `normal`（可在设置里切 `keepAll`） |
-| 双击选词 | 中文标点算词的一部分（`，。！？；：、（）【】《》〈〉“”‘’…—～`） |
-| 引号 / 括号自动配对 | **关**（中文里手打「」比自动配对准） |
-| 字体 | 宋体族（`Songti SC` → `Source Han Serif SC` → `Noto Serif CJK SC` → `STSong` → `SimSun`），行高 = 字号 × 1.85 |
-| 缩进 | **Monaco 原生**：Tab 键插 2 个空格（`moge.insertSpaces` / `moge.tabSize`） |
-| 补全 / 提示 / hover | 全关 |
-| minimap / 概览标尺 / 装订线 | 全关 |
-
-> 以前那套「段首缩进」（用注入文本假造出来的缩进，只影响显示）**已删除**：
-> 它和真实缩进会打架，而且会让文件看起来像有缩进、实际没有。
-> 现在缩进一律走 Monaco 的原生机制；要清掉文件里已有的段首空格，
-> 跑命令 **墨阁：清除段首空格**。
-
-### 3. 界面上的设置按钮
-
-正文列的**右上角**有个「调节滑杆」按钮，点一下直接跳到 VS Code 的设置页并过滤到「墨阁编辑器」
-（等价于 `Ctrl+,` 然后搜 `moge`）。
-
-图标颜色跟着 VS Code 主题走（浅色主题近黑、深色主题浅灰），平时半透明，鼠标移上去变实并浮出底色。
-
-### 4. 命令
-
-命令面板（`Ctrl+Shift+P`）里搜「墨阁」：
-
-| 命令 | 说明 |
-| --- | --- |
-| 墨阁：切换满行两端对齐 | 快捷键 `Ctrl+Alt+J` |
-| 墨阁：切换打字机模式 | 快捷键 `Ctrl+Alt+T`：光标行停在视窗靠上位置 |
-| 墨阁：切换编辑器明暗模式 | 跟随 VS Code → 暗黑 → 亮色（独立于 VS Code 的主题） |
-| 墨阁：切换编辑器配色 | 墨阁 → 羊皮纸 → 水墨 → 黑白 |
-| 墨阁：清除段首空格 | 把当前文件每一行行首的空格 / 制表符 / 全角空格去掉 |
-| 墨阁：放大 / 缩小字号 | |
-| 墨阁：查看字数统计 | 打开统计面板（字数 / 字符数 / 段落数 / 行数 / 选区） |
-| 墨阁：把 .md / .txt 的默认编辑器设为墨阁 | |
-
-状态栏右侧常驻 **字数**（点击即统计面板），口径与网页版一致：
-**汉字逐字计 1，英文 / 数字按词计 1，标点与空白不计**。
-
-### 5. 设置项
-
-全部在 `moge.*` 下（`Ctrl+,` 搜「墨阁」）：
+## 设置项
 
 | 设置 | 默认 | 说明 |
 | --- | --- | --- |
-| `moge.justify` | `true` | 满行两端对齐 |
+| `moge.writingProfile` | `true` | 打开 .md / .txt 时提示套用写作排版 |
+| `moge.typewriter` | `false` | 打字机模式 |
 | `moge.fontFamily` | `serif` | `serif` / `sans` |
 | `moge.fontSize` | `16` | 字号（px） |
 | `moge.lineHeight` | `1.85` | 行高倍数 |
-| `moge.indentChars` | — | **已废弃**：假段首缩进已移除，改用 `moge.tabSize` / `moge.insertSpaces` |
-| `moge.typewriter` | `false` | 打字机模式 |
-| `moge.theme.mode` | `vscode` | 明暗模式：`vscode` 跟随 VS Code / `dark` 强制暗黑 / `light` 强制亮色 |
-| `moge.theme.palette` | `moge` | 配色预设：`moge` 墨阁 / `paper` 羊皮纸 / `ink` 水墨 / `mono` 黑白 |
-| `moge.theme.background` | 空 | 背景色覆盖（留空 = 用预设） |
-| `moge.theme.foreground` | 空 | 文字色覆盖 |
-| `moge.theme.cursor` | 空 | 光标色覆盖 |
-| `moge.theme.selection` | 空 | 选区底色覆盖 |
-| `moge.theme.lineHighlight` | 空 | 当前行高亮覆盖 |
-| `moge.theme.gutter` | 空 | 行号色覆盖 |
-| `moge.theme.whitespace` | 空 | 空白字符色覆盖 |
-| `moge.theme.widgetBackground` | 空 | 浮层底色覆盖（查找 / 悬浮提示） |
-| `moge.theme.widgetBorder` | 空 | 浮层边框色覆盖 |
-| `moge.language` | `plaintext` | Monaco 语言模式 |
-| `moge.wordWrap` | `true` | 自动换行 |
-| `moge.wordBreak` | `normal` | 中文断行 |
-| `moge.tabSize` | `2` | 缩进宽度（Tab 键 / 自动缩进用多少空格） |
-| `moge.insertSpaces` | `true` | 按 Tab 插空格（关掉就插制表符） |
-| `moge.detectIndentation` | `false` | 自动探测文件里已有的缩进方式 |
-| `moge.showWhitespace` | `selection` | 空白字符显示 |
-| `moge.guides` | `false` | 缩进参考线 |
-| `moge.columnSelection` | `false` | 列选择 |
-| `moge.bracketPairColorization` | `false` | 括号配色 |
-| `moge.trimAutoWhitespace` | `true` | 保存时清理行尾空格 |
-| `moge.insertFinalNewline` | `false` | 末尾补空行 |
-| `moge.contentWidth` | `780` | 正文列宽度（px）；0 = 满宽铺满 |
+| `moge.tabSize` | `4` | 缩进宽度（2 / 4 / 8） |
+| `moge.insertSpaces` | `true` | Tab 插空格（关掉就插制表符） |
+| `moge.detectIndentation` | `false` | 自动探测文件里的缩进方式 |
+| `moge.dailyGoal` | `0` | 每日目标字数（0 = 不设） |
+| `moge.theme` | `auto` | `auto` / 墨阁白昼 / 墨阁黑夜 |
 
----
+## 已知限制
 
-## 实现要点
-
-### 独立于 VS Code 的主题
-
-编辑器的主题**不跟着 VS Code 的颜色走**，而是自己一套：
-
-1. **模式**（`moge.theme.mode`）：`vscode`（跟随 VS Code 当前主题的明暗）/ `dark` / `light`；
-2. **配色预设**（`moge.theme.palette`）：墨阁（纯白纯黑）、羊皮纸（暖白深褐）、水墨（中性高对比）、黑白（极简），
-   每套都带亮 / 暗两份；
-3. **单项覆盖**：`moge.theme.background` 等 9 项，留空 = 用预设，填了就压过预设。
-
-实现上不预先定义一堆主题，而是每次设置变化时**现算一张颜色表**（预设 → 覆盖），
-再 `monaco.editor.defineTheme('moge-user', …)` + `monaco.editor.setTheme('moge-user')`。
-好处：加配色只要往 `PALETTES` 里加一份，不用发版。
-
-### 原生缩进（空格 / Tab）
-
-缩进不再用「注入文本假缩进」，而是**Monaco 原生机制**：
-
-- `moge.tabSize`（2 / 4 / 8）—— Tab 键与自动缩进用多少空格；
-- `moge.insertSpaces` —— Tab 键插空格（`true`）还是制表符（`false`）；
-- `moge.detectIndentation` —— 要不要自动探测文件里已有的缩进方式（开着会覆盖上面两项）。
-
-改设置时除了 `editor.updateOptions()`，还会同步 `model.updateOptions()`
-（Monaco 把 tabSize / insertSpaces 存在**模型**上，只改编辑器选项不生效）。
-
-### 居中正文列 + 可拖拽边缘
-
-正文列是 webview 里一个**居中的定宽容器**（`.moge-frame`，默认 780px，范围 420–1240px），
-左右各挂一条 10px 宽的把手：
-
-- 拖拽把手 → 实时改列宽（Monaco 的 `automaticLayout` 跟着重排）；
-- **双击把手** → 复位到默认宽度；
-- 宽度记在 webview 的 state 里（`vscode.setState`），跟着这个文件走；
-- `moge.contentWidth = 0` → 不限宽，正文铺满。
-
-### 自定义编辑器 + 双向同步
-
-扩展注册 `customEditors`（viewType `moge.editor`，priority `option`），
-webview 里跑真正的 Monaco。同步策略：
-
-- **webview → 文档**：webview 报全文，主进程用**公共前后缀裁剪**算出最小替换，
-  再 `applyEdit` —— 这样光标位置与撤销粒度都不丢（不是「整篇替换」）。
-- **文档 → webview**：文档被外部改动时（撤销、另开编辑器改、Git 冲突）把全文推回 webview。
-- **不回环**：自己刚写进去的内容靠 `appliedQueue` 认领，
-  文档变更事件回来时先认领再决定要不要回推。
-
-### 为什么用 ESM 具名导入拿 Monaco
-
-打过补丁的 Monaco 产物只在**有 AMD loader** 的环境里才会挂 `globalThis.monaco`；
-webview 里没有 AMD，所以一律 `await import('./monaco/monaco.esm.js')` 取具名导出
-（`editor` / `languages` / `Range` / `Uri` …）。
-
-worker 也得自己指：`globalThis.MonacoEnvironment.getWorkerUrl` 在模块末尾会被产物覆盖，
-所以 import 之后再指回 webview 里的 `editor.worker.js`。
-
-### CSP
-
-webview 的 CSP 显式放开同源脚本与 worker：
-
-```
-default-src 'none';
-img-src <cspSource> data:;
-style-src <cspSource> 'unsafe-inline';
-font-src <cspSource> data:;
-script-src <cspSource> 'nonce-…';
-worker-src <cspSource> blob:;
-connect-src <cspSource> blob:;
-```
-
----
+- **满行两端对齐做不了**。那需要改 Monaco 的渲染层，而 VS Code 不给扩展
+  「改自己的编辑器」的口子 —— 原生编辑器没有 `justify` 这个选项。
+  如果你确实需要它，本仓库的 `feat/webview-monaco` 分支留着一份
+  「自带补丁版 Monaco + webview 编辑器」的实现（那是另一条路线：自带 4.6MB 内核）。
+- 写作排版是**语言级覆盖**：会写进工作区的 `.vscode/settings.json`，
+  用 **墨阁：撤销写作排版** 可以清掉。
+- 段首缩进没有做（那种「只显示不落盘」的假缩进会和真实缩进打架）；
+  要清掉文件里已有的段首空格，用 **墨阁：清除段首空格**。
 
 ## 目录
 
 ```
-vscode-extension/
-├── package.json          扩展清单（customEditors / 命令 / moge.* 设置）
-├── extension.js          主进程：同步、命令、状态栏字数
-├── lib/count-words.js    统一字数算法（从 public/count-words.js 同步而来）
-├── media/
-│   ├── moge-editor.js    webview 侧：加载 Monaco、拼写作向选项、打字机、段首缩进
-│   ├── moge-editor.css   webview 样式
-│   ├── count-words.js    同一份字数算法（webview 侧统计用）
-│   └── monaco/           打补丁的 Monaco（monaco.esm.js / .css / editor.worker.js / assets）
-├── scripts/sync-assets.js 把仓库里的 Monaco 产物同步进 media/
-└── test/verify.js        离线自检（桩 vscode API）
+moge-editor/
+├── package.json          扩展清单（命令 / 菜单 / 主题 / moge.* 设置）
+├── extension.js          主进程：写作排版、打字机、字数统计、命令
+├── lib/count-words.js    统一字数算法（与网页版同口径）
+├── themes/
+│   ├── moge-light.json   墨阁白昼
+│   └── moge-dark.json    墨阁黑夜
+├── scripts/package.js    零依赖 .vsix 打包器（自己写的 zip）
+└── test/verify.js        离线自检（桩 VS Code API）
 ```
 
-## 已知限制
+## 许可证
 
-- **打包时裁掉了 monaco 的语言服务**（json/css/html/ts 约 12MB），
-  所以 `moge.language = markdown` 只是换个高亮，没有大纲 / 折叠 / 智能感知。
-- 打包的 Monaco 里 `useGpu` 渲染路径下两端对齐不生效（补丁需要 DOM 测量），
-  VS Code 的 webview 走的是 DOM 路径，没问题。
-- **满行两端对齐是「均匀字距补偿」**，不是 Knuth-Plass 最优断行：
-  一行全是汉字时，整行字距会略微变宽。详见仓库的 `docs/typescript-justify.md`。
+MIT
