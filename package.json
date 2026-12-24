@@ -1,7 +1,7 @@
 {
   "name": "moge-editor",
   "displayName": "墨阁编辑器",
-  "description": "给 .txt / .md 用的写作向编辑器：打过补丁的 Monaco，原生满行两端对齐、中文排版调校、打字机模式。",
+  "description": "给 .txt / .md 用的写作向编辑器：打过补丁的 Monaco，原生满行两端对齐、Typora 式 Markdown 实时渲染、中文排版调校、打字机模式。",
   "version": "0.2.0",
   "publisher": "17-qxm",
   "license": "MIT",
@@ -9,8 +9,10 @@
     "vscode": "^1.75.0"
   },
   "categories": [
-    "Other"
+    "Other",
+    "Formatters"
   ],
+  "icon": "media/moge-icon.png",
   "keywords": [
     "写作",
     "长文本",
@@ -91,7 +93,10 @@
         "command": "moge.openWithMoge",
         "title": "用墨阁编辑器打开",
         "category": "墨阁",
-        "icon": "$(edit)"
+        "icon": {
+          "light": "media/moge-icon.svg",
+          "dark": "media/moge-icon-dark.svg"
+        }
       }
     ],
     "menus": {

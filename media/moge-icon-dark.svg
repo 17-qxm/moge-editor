@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="9 10 47 33" width="47" height="33">
+  <!-- 深色主题用的版本 -->
+  <g fill="#c5c5c5">
+    <rect x="11" y="17" width="27" height="4.6" rx="2.3" opacity=".95"/>
+    <rect x="11" y="28" width="27" height="4.6" rx="2.3" opacity=".8"/>
+    <rect x="11" y="39" width="16" height="4.6" rx="2.3" opacity=".62"/>
+    <path d="M50.4 11.8a4 4 0 0 1 0 5.6L32.4 35.4l-7.6 2 2-7.6 18-18a4 4 0 0 1 5.6 0z"/>
+  </g>
+</svg>

@@ -711,21 +711,14 @@ function createToolbar(host) {
   btn.className = 'moge-toolbar-btn';
   btn.title = '墨阁编辑器设置';
   btn.setAttribute('aria-label', '墨阁编辑器设置');
+  btn.setAttribute('aria-expanded', 'false');
+  /* 墨阁的字形：文字行 + 钢笔（和扩展图标同一个来源：public/favicon.svg） */
   btn.innerHTML = [
-    '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none">',
-    '<g stroke="currentColor" stroke-width="1.3" stroke-linecap="round">',
-    '<path d="M1.7 4h3.2"/>',
-    '<path d="M8 4h6.3"/>',
-    '<path d="M1.7 8h7.2"/>',
-    '<path d="M11.3 8h3"/>',
-    '<path d="M1.7 12h2.3"/>',
-    '<path d="M6.6 12h7.7"/>',
-    '</g>',
-    '<g fill="currentColor">',
-    '<circle cx="6.4" cy="4" r="2"/>',
-    '<circle cx="10.4" cy="8" r="2"/>',
-    '<circle cx="5.4" cy="12" r="2"/>',
-    '</g>',
+    '<svg viewBox="9 10 47 33" width="17" height="12" fill="currentColor" aria-hidden="true">',
+    '<rect x="11" y="17" width="27" height="4.6" rx="2.3" opacity=".95"/>',
+    '<rect x="11" y="28" width="27" height="4.6" rx="2.3" opacity=".75"/>',
+    '<rect x="11" y="39" width="16" height="4.6" rx="2.3" opacity=".55"/>',
+    '<path d="M50.4 11.8a4 4 0 0 1 0 5.6L32.4 35.4l-7.6 2 2-7.6 18-18a4 4 0 0 1 5.6 0z"/>',
     '</svg>',
   ].join('');
 
@@ -820,11 +813,19 @@ function buildPanel() {
   section('编辑');
   body.appendChild(rowToggle('满行两端对齐', 'justify'));
   body.appendChild(rowToggle('打字机模式', 'typewriter'));
+  body.appendChild(rowToggle('Markdown 渲染', 'markdown'));
   body.appendChild(
     rowSelect('段首缩进', 'indentChars', [
       ['0', '无'],
       ['2', '2 个汉字'],
       ['4', '4 个汉字'],
+    ])
+  );
+  body.appendChild(
+    rowSelect('缩进宽度', 'tabSize', [
+      ['2', '2 个空格'],
+      ['4', '4 个空格'],
+      ['8', '8 个空格'],
     ])
   );
 
@@ -898,7 +899,7 @@ function buildPanel() {
   rowGoal.appendChild(goal);
   body.appendChild(rowGoal);
 
-  /* 字数一览 */
+  /* 字数一览：两行两列，标签在上、数字在下 */
   const stats = document.createElement('div');
   stats.className = 'moge-panel-stats';
   for (const [key, label] of [
@@ -908,6 +909,7 @@ function buildPanel() {
     ['lines', '行数'],
   ]) {
     const cell = document.createElement('div');
+    cell.className = 'moge-stat';
     cell.innerHTML = '<span>' + label + '</span><b data-stat="' + key + '">0</b>';
     stats.appendChild(cell);
   }
