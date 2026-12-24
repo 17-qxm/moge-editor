@@ -137,9 +137,14 @@
             2,
             4
           ],
+          "default": 2,
+          "markdownDescription": "**段首缩进**（按汉字算）：光标在段落最前面按 Tab，就插入这么多个汉字宽的缩进（0 = 不缩进）。空格宽度不够准时，用汉字数来描述更稳。"
+        },
+        "moge.dailyGoal": {
+          "type": "number",
           "default": 0,
-          "deprecationMessage": "段首缩进（只影响显示）已移除，请用 moge.tabSize / moge.insertSpaces 配置原生缩进。",
-          "markdownDescription": "（已废弃）段首缩进字数。改用 `moge.tabSize` 与 `moge.insertSpaces`。"
+          "minimum": 0,
+          "description": "每日目标字数（0 = 不设目标）。状态栏与右上角面板会显示今日进度。"
         },
         "moge.typewriter": {
           "type": "boolean",
@@ -283,6 +288,16 @@
           ],
           "default": "half",
           "description": "一个空格有多大。"
+        },
+        "moge.mouseWheelZoom": {
+          "type": "boolean",
+          "default": true,
+          "description": "Ctrl（macOS 是 ⌘）+ 鼠标滚轮缩放文字大小。"
+        },
+        "moge.zoomSyncToVSCode": {
+          "type": "boolean",
+          "default": false,
+          "description": "缩放时同步改 VS Code 自己的 editor.fontSize（这样旁边的原生编辑器也跟着变）。"
         },
         "moge.showWhitespace": {
           "type": "string",

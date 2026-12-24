@@ -80,7 +80,9 @@ function applySpaceWidth() {
   const size = parseFloat(getComputedStyle(host).fontSize) || 16;
   const delta = (SPACE_TARGET - current) * size;
   host.style.wordSpacing = delta.toFixed(2) + 'px';
-  return measureRenderedSpaceRatio(host);
+  const ratio = measureRenderedSpaceRatio(host);
+  if (ratio !== null) spaceRatio = ratio;
+  return ratio;
 }
 
 let editor = null;
@@ -250,7 +252,6 @@ function applyTheme() {
 
 function buildOptions() {
   const s = settings;
-  const size = Number(s.fontSize) || 16;
   const serif = s.fontFamily !== 'sans';
   return {
     value: '',
@@ -267,8 +268,8 @@ function buildOptions() {
       }
       return serif ? FONT_STACK : FONT_STACK_SANS;
     })(),
-    fontSize: size,
-    lineHeight: Math.round(size * (Number(s.lineHeight) || 1.85)),
+    fontSize: effectiveFontSize(),
+    lineHeight: Math.round(effectiveFontSize() * (Number(s.lineHeight) || 1.85)),
     fontLigatures: false,
 
     /* 自动换行 + 续行不缩进，保证左右边界都齐平 */
@@ -338,6 +339,7 @@ function buildOptions() {
     insertFinalNewline: !!s.insertFinalNewline,
     scrollBeyondLastLine: false,
     smoothScrolling: true,
+    /* Ctrl + 滚轮缩放我们自己实现（见 registerWheelZoom），关掉 Monaco 自带的那套 */
     mouseWheelZoom: false,
     cursorBlinking: 'smooth',
     cursorSmoothCaretAnimation: 'on',
@@ -352,20 +354,112 @@ function buildOptions() {
 
 /* --------------------------------------------------------------- 缩进 */
 
+/* 实测出来的「一个空格 = 几个汉字宽」（applySpaceWidth 会更新） */
+let spaceRatio = null;
+
+/* Ctrl + 滚轮的缩放倍率（1 = 100%），按文件记住 */
+let zoomFactor = 1;
+
+/** 缩放后的实际字号 */
+function effectiveFontSize() {
+  const base = Number(settings && settings.fontSize) || 16;
+  return Math.max(8, Math.min(96, Math.round(base * zoomFactor)));
+}
+
 /**
- * 把缩进设置同步给模型（Monaco 的 tabSize / insertSpaces 存在模型上，
+ * Ctrl / ⌘ + 滚轮缩放文字。
+ *
+ * 没有用 Monaco 自带的 `mouseWheelZoom`：它改的是全局的 EditorZoom，
+ * 既存不住、也跟 VS Code 对不上。这里自己来 ——
+ *   · 倍率按文件存在 webview state 里（跟正文列宽度一样）；
+ *   · 可以选择同步到 VS Code 的 editor.fontSize（moge.zoomSyncToVSCode）。
+ */
+function registerWheelZoom(host) {
+  host.addEventListener(
+    'wheel',
+    (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      if (!settings || settings.mouseWheelZoom === false) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const factor = zoomFactor * (e.deltaY > 0 ? 0.9 : 1.1);
+      zoomFactor = Math.max(0.5, Math.min(3, Math.round(factor * 100) / 100));
+      if (editor) editor.updateOptions(buildOptions());
+      writeState({ columnWidth, zoomFactor });
+      vscode.postMessage({ type: 'zoom', factor: zoomFactor, fontSize: effectiveFontSize() });
+    },
+    { passive: false, capture: true }
+  );
+}
+
+/**
+ * 把缩进设置同步给模型（Monaco 的 tabSize / insertSpaces 存在**模型**上，
  * 只改编辑器选项不够 —— 改了要重新告诉模型）。
  */
 function applyIndentation() {
   if (!model || !settings) return;
   try {
     model.updateOptions({
-      tabSize: Number(settings.tabSize) || 2,
+      tabSize: Number(settings.tabSize) || 4,
       insertSpaces: settings.insertSpaces !== false,
     });
   } catch (_) {
     /* 模型还没准备好就算了 */
   }
+}
+
+/**
+ * 「段首缩进」按**汉字**算，不是按空格数算。
+ * 一个汉字宽 = 1，空格宽 = spaceRatio，所以要缩进 N 个汉字需要
+ * round(N / spaceRatio) 个空格 —— 这样不管字体怎么变，缩进都是 N 个汉字。
+ */
+function indentSpacesFor(chars) {
+  const n = Number(chars) || 0;
+  if (!n) return 0;
+  const ratio = spaceRatio && spaceRatio > 0.05 ? spaceRatio : 0.5;
+  return Math.max(1, Math.round(n / ratio));
+}
+
+/**
+ * 接管 Tab 键：
+ *   · 光标在**段落最前面**（第 1 列）→ 视为「段首缩进」，插入 N 个汉字宽的缩进；
+ *   · 其它位置 → 走 Monaco 原生的 insertTab（按 tabSize / insertSpaces）。
+ *
+ * addAction 注册的键绑定权重是 1000，比内置命令（100）高，所以能接管 ✓。
+ */
+function registerTabAction() {
+  if (!editor) return;
+  editor.addAction({
+    id: 'moge.insertIndent',
+    label: '插入段首缩进',
+    keybindings: [monaco.KeyCode.Tab],
+    precondition: '!editorHasSelection',
+    run: (ed) => {
+      const sel = ed.getSelection();
+      const m = ed.getModel();
+      if (!sel || !m || !sel.isEmpty()) {
+        /* Monaco 原生的 Tab 命令 id 就是 'tab'（'editor.action.insertTab' 不存在） */
+        ed.trigger('moge', 'tab', null);
+        return;
+      }
+      const pos = sel.getPosition();
+      const before = m.getLineContent(pos.lineNumber).slice(0, pos.column - 1);
+      const indentChars = Number(settings && settings.indentChars) || 0;
+      /* 只有在段落最前面（前面没有别的字）才算段首缩进 */
+      if (!indentChars || before.length > 0) {
+        ed.trigger('moge', 'tab', null);
+        return;
+      }
+      const spaces = indentSpacesFor(indentChars);
+      ed.executeEdits('moge-indent', [
+        {
+          range: new monaco.Range(pos.lineNumber, 1, pos.lineNumber, pos.column),
+          text: ' '.repeat(spaces),
+        },
+      ]);
+      ed.focus();
+    },
+  });
 }
 
 /* --------------------------------------------------------------- 打字机 */
@@ -417,6 +511,7 @@ function pushStats() {
         ? { words: countWords(selText), chars: selText.length }
         : null,
     });
+    syncPanelStats(computeStats(model.getValue()));
     /* 顺带报一下实测的空格宽度（一个空格 = 几个汉字） */
     const ratio = applySpaceWidth();
     if (ratio !== null) vscode.postMessage({ type: 'space', ratio });
@@ -447,18 +542,21 @@ function pushEdit() {
 
 /* --------------------------------------------------------------- 工具条 */
 
-/** 左上角的设置按钮（点一下跳到 VS Code 的「墨阁编辑器」设置页） */
-function createToolbar(frame) {
+/**
+ * 右上角的工具条（按钮 + 小面板）。
+ *
+ * 位置：挂在**窗口**的右上角（不是正文列上）——
+ * 正文列是居中定宽的，两边本来就留着一道空档，
+ * 面板正好展开到右边那道空档里，不压住正文。
+ */
+function createToolbar(host) {
   const bar = document.createElement('div');
   bar.className = 'moge-toolbar';
+
   const btn = document.createElement('button');
   btn.className = 'moge-toolbar-btn';
   btn.title = '墨阁编辑器设置';
   btn.setAttribute('aria-label', '墨阁编辑器设置');
-  /*
-   * 「调节滑杆」图标：三条轨道 + 三个滑块。
-   * 全部用 currentColor，跟着 VS Code 主题走 —— 浅色主题是近黑，深色主题是浅灰。
-   */
   btn.innerHTML = [
     '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none">',
     '<g stroke="currentColor" stroke-width="1.3" stroke-linecap="round">',
@@ -476,12 +574,202 @@ function createToolbar(frame) {
     '</g>',
     '</svg>',
   ].join('');
+
+  const panel = buildPanel();
   btn.addEventListener('mousedown', (e) => e.preventDefault());
   btn.addEventListener('click', () => {
-    vscode.postMessage({ type: 'openSettings' });
+    const open = panel.classList.toggle('moge-panel-open');
+    btn.classList.toggle('moge-toolbar-btn-active', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   });
+
   bar.appendChild(btn);
-  frame.appendChild(bar);
+  bar.appendChild(panel);
+  host.appendChild(bar);
+}
+
+/** 面板里的控件：值变化 → 告诉主进程去改设置 */
+function panelSet(key, value) {
+  vscode.postMessage({ type: 'setSetting', key, value });
+}
+
+/** 右上角的小面板 */
+function buildPanel() {
+  const panel = document.createElement('div');
+  panel.className = 'moge-panel';
+
+  const head = document.createElement('div');
+  head.className = 'moge-panel-head';
+  head.innerHTML = '<span class="moge-panel-title">墨阁</span>';
+  const collapse = document.createElement('button');
+  collapse.className = 'moge-panel-collapse';
+  collapse.title = '收起 / 展开';
+  collapse.textContent = '▾';
+  collapse.addEventListener('mousedown', (e) => e.preventDefault());
+  collapse.addEventListener('click', () => {
+    panel.classList.toggle('moge-panel-collapsed');
+    collapse.textContent = panel.classList.contains('moge-panel-collapsed') ? '▸' : '▾';
+  });
+  head.appendChild(collapse);
+
+  const body = document.createElement('div');
+  body.className = 'moge-panel-body';
+
+  /* 开关类 */
+  const rowToggle = (label, key) => {
+    const row = document.createElement('label');
+    row.className = 'moge-row';
+    const span = document.createElement('span');
+    span.textContent = label;
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.dataset.key = key;
+    input.addEventListener('change', () => panelSet(key, input.checked));
+    row.appendChild(span);
+    row.appendChild(input);
+    return row;
+  };
+  body.appendChild(rowToggle('满行两端对齐', 'justify'));
+  body.appendChild(rowToggle('打字机模式', 'typewriter'));
+
+  /* 下拉类 */
+  const rowSelect = (label, key, options) => {
+    const row = document.createElement('label');
+    row.className = 'moge-row';
+    const span = document.createElement('span');
+    span.textContent = label;
+    const select = document.createElement('select');
+    select.dataset.key = key;
+    for (const [value, text] of options) {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = text;
+      select.appendChild(opt);
+    }
+    select.addEventListener('change', () => panelSet(key, select.value));
+    row.appendChild(span);
+    row.appendChild(select);
+    return row;
+  };
+  body.appendChild(
+    rowSelect('段首缩进', 'indentChars', [
+      ['0', '无'],
+      ['2', '2 个汉字'],
+      ['4', '4 个汉字'],
+    ])
+  );
+  body.appendChild(
+    rowSelect('明暗', 'themeMode', [
+      ['vscode', '跟随 VS Code'],
+      ['dark', '暗黑'],
+      ['light', '亮色'],
+    ])
+  );
+  body.appendChild(
+    rowSelect('配色', 'themePalette', [
+      ['moge', '墨阁'],
+      ['paper', '羊皮纸'],
+      ['ink', '水墨'],
+      ['mono', '黑白'],
+    ])
+  );
+
+  /* 字号步进 */
+  const rowFont = document.createElement('div');
+  rowFont.className = 'moge-row';
+  rowFont.innerHTML = '<span>字号</span>';
+  const stepper = document.createElement('span');
+  stepper.className = 'moge-stepper';
+  const down = document.createElement('button');
+  down.textContent = '−';
+  down.title = '缩小字号';
+  down.addEventListener('click', () => panelSet('fontSize', Math.max(12, (Number(settings.fontSize) || 16) - 1)));
+  const value = document.createElement('b');
+  value.dataset.key = 'fontSize';
+  const zoomTag = document.createElement('i');
+  zoomTag.className = 'moge-zoom-tag';
+  zoomTag.dataset.zoom = '1';
+  const up = document.createElement('button');
+  up.textContent = '+';
+  up.title = '放大字号';
+  up.addEventListener('click', () => panelSet('fontSize', Math.min(32, (Number(settings.fontSize) || 16) + 1)));
+  stepper.appendChild(down);
+  stepper.appendChild(value);
+  stepper.appendChild(zoomTag);
+  stepper.appendChild(up);
+  rowFont.appendChild(stepper);
+  body.appendChild(rowFont);
+
+  /* 每日目标 */
+  const rowGoal = document.createElement('label');
+  rowGoal.className = 'moge-row';
+  rowGoal.innerHTML = '<span>每日目标</span>';
+  const goal = document.createElement('input');
+  goal.type = 'number';
+  goal.min = '0';
+  goal.step = '100';
+  goal.dataset.key = 'dailyGoal';
+  goal.addEventListener('change', () => panelSet('dailyGoal', Math.max(0, Number(goal.value) || 0)));
+  rowGoal.appendChild(goal);
+  body.appendChild(rowGoal);
+
+  /* 字数一览 */
+  const stats = document.createElement('div');
+  stats.className = 'moge-panel-stats';
+  for (const [key, label] of [
+    ['words', '字数'],
+    ['chars', '字符'],
+    ['paragraphs', '段落'],
+    ['lines', '行数'],
+  ]) {
+    const cell = document.createElement('div');
+    cell.innerHTML = '<span>' + label + '</span><b data-stat="' + key + '">0</b>';
+    stats.appendChild(cell);
+  }
+  body.appendChild(stats);
+
+  /* 去 VS Code 设置 */
+  const link = document.createElement('button');
+  link.className = 'moge-panel-link';
+  link.textContent = '在 VS Code 设置里打开 →';
+  link.addEventListener('click', () => vscode.postMessage({ type: 'openSettings' }));
+  body.appendChild(link);
+
+  panel.appendChild(head);
+  panel.appendChild(body);
+  return panel;
+}
+
+/** 把设置与统计同步到面板上的控件 */
+function syncPanel() {
+  if (!settings) return;
+  const panel = document.querySelector('.moge-panel');
+  if (!panel) return;
+  for (const el of panel.querySelectorAll('[data-key]')) {
+    const key = el.dataset.key;
+    let v = settings[key];
+    if (key === 'indentChars' || key === 'fontSize' || key === 'dailyGoal') v = Number(v) || 0;
+    if (el.type === 'checkbox') el.checked = !!v;
+    else if (el.tagName === 'SELECT' || el.tagName === 'INPUT') {
+      if (String(el.value) !== String(v)) el.value = String(v);
+    } else el.textContent = String(v);
+  }
+  /* 缩放倍率（Ctrl + 滚轮） */
+  const zoomTag = panel.querySelector('[data-zoom]');
+  if (zoomTag) {
+    const factor = zoomFactor || 1;
+    zoomTag.textContent = factor === 1 ? '' : '×' + factor.toFixed(1);
+    zoomTag.style.display = factor === 1 ? 'none' : '';
+  }
+}
+
+/** 把字数同步到面板 */
+function syncPanelStats(stats) {
+  if (!stats) return;
+  for (const el of document.querySelectorAll('[data-stat]')) {
+    const v = stats[el.dataset.stat];
+    if (typeof v === 'number') el.textContent = v.toLocaleString('zh-CN');
+  }
 }
 
 /* ------------------------------------------------------- 居中正文列 + 把手 */
@@ -523,6 +811,9 @@ function createFrame(host) {
   const configured = Number(settings && settings.contentWidth) || 0;
   columnWidth = saved && saved.columnWidth ? saved.columnWidth : configured || DEFAULT_WIDTH;
   applyColumnWidth(columnWidth);
+  /* 缩放倍率也是按文件记住的 */
+  zoomFactor = saved && saved.zoomFactor ? saved.zoomFactor : 1;
+  registerWheelZoom(host);
 
   let dragging = null;
   const onDown = (side) => (e) => {
@@ -583,7 +874,7 @@ function writeState(state) {
 function createEditor(text, eol) {
   const host = document.getElementById('moge-host');
   const editorHost = createFrame(host);
-  createToolbar(frame);
+  createToolbar(host);
   model = monaco.editor.createModel(
     String(text || ''),
     settings.language || 'plaintext',
@@ -602,8 +893,10 @@ function createEditor(text, eol) {
   editor.setSelection(new monaco.Selection(1, 1, 1, 1));
   editor.setPosition({ lineNumber: 1, column: 1 });
   editor.revealPositionInCenterIfOutsideViewport({ lineNumber: 1, column: 1 });
+  registerTabAction();
   applyIndentation();
   applySpaceWidth();
+  syncPanel();
   /* 调试 / 自动化用的把手（浏览器控制台里可以直接摸到编辑器） */
   globalThis.__mogeEditor = editor;
 
@@ -651,6 +944,7 @@ window.addEventListener('message', (event) => {
       applyIndentation();
       applySpaceWidth();
       applyTheme();
+      syncPanel();
       if (settings.typewriter) centerCursor();
       break;
     }

@@ -16,7 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow } = require('electron');
-const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG } = require('./harness.js');
+const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS } = require('./harness.js');
 
 /** #rrggbb -> rgb(r, g, b) */
 function hexToRgb(hex) {
@@ -116,10 +116,9 @@ app.whenReady().then(async () => {
       await new Promise((r) => setTimeout(r, 400));
       if (!edited || !edited.startsWith('测试')) fail('输入之后没有发出正确的 edit 消息: ' + edited);
 
-      /* 左上角的设置按钮 */
-      if (!m.settingsButton) fail('左上角没有设置按钮');
+      /* 面板里的「在 VS Code 设置里打开」 */
       const settingsMsg = await win.webContents.executeJavaScript(PROBE_SETTINGS);
-      if (settingsMsg !== 'openSettings') fail('点设置按钮没有发出 openSettings 消息: ' + settingsMsg);
+      if (settingsMsg !== 'openSettings') fail('面板里的设置入口没有发出 openSettings 消息: ' + settingsMsg);
 
       /* 改设置 → 编辑器必须真的跟着变（设置项「没法用」的回归测试） */
       const fontBefore = await win.webContents.executeJavaScript(
@@ -140,6 +139,40 @@ app.whenReady().then(async () => {
         "window.postMessage({type:'settings', settings:window.__mogeSettings, themeKind:'light'}, '*')"
       );
       await new Promise((r) => setTimeout(r, 300));
+
+      /* 右上角的小面板：圆角矩形、可展开、有常用开关和字数 */
+      const panel = await win.webContents.executeJavaScript(PROBE_PANEL);
+      if (!panel) fail('右上角没有小面板');
+      else {
+        if (!panel.opened) fail('点按钮面板没展开: ' + JSON.stringify(panel));
+        if (!/px/.test(panel.borderRadius)) fail('面板不是圆角：' + panel.borderRadius);
+        if (panel.controls < 5) fail('面板里的控件太少：' + panel.controls);
+        if (panel.stats < 4) fail('面板里的字数项太少：' + panel.stats);
+      }
+
+      /* Tab 在段落最前面 → 插入「2 个汉字」宽的缩进（4 个空格，因为空格 = 0.5 汉字） */
+      const indent = await win.webContents.executeJavaScript(PROBE_INDENT);
+      if (!indent || !indent.action) fail('没有接管 Tab 的动作');
+      else {
+        const spaces = (indent.afterStart.match(/^ +/) || [''])[0].length;
+        if (spaces !== 4) {
+          fail('段首缩进不是 2 个汉字（4 个空格），实际 ' + spaces + ' 个空格：' + JSON.stringify(indent.afterStart));
+        }
+      }
+
+      /* Ctrl + 滚轮缩放 */
+      const zoom = await win.webContents.executeJavaScript(PROBE_ZOOM);
+      if (!zoom) fail('没有找到编辑器宿主，测不了缩放');
+      else if (zoom.before === zoom.after) {
+        fail('Ctrl + 滚轮没有改变字号：' + zoom.before + ' → ' + zoom.after);
+      }
+
+      /* 面板要落在正文列右边的空档里 */
+      const pos = await win.webContents.executeJavaScript(PROBE_PANEL_POS);
+      if (!pos) fail('测不到面板位置');
+      else if (!pos.inGutter) {
+        fail('面板压到正文列上了：' + JSON.stringify(pos));
+      }
 
       /* 居中正文列 + 可拖拽边缘 */
       const drag = await win.webContents.executeJavaScript(PROBE_DRAG);
@@ -188,6 +221,12 @@ app.whenReady().then(async () => {
             expected + '，实际 ' + m.editorBg
         );
       }
+
+      /* 截图前把右上角的小面板展开，方便肉眼确认 */
+      await win.webContents.executeJavaScript(
+        "(function(){var p=document.querySelector('.moge-panel'); if(p) p.classList.add('moge-panel-open');})()"
+      );
+      await new Promise((r) => setTimeout(r, 300));
 
       if (shotPath) {
         fs.mkdirSync(path.dirname(shotPath), { recursive: true });

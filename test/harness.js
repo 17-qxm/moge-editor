@@ -39,7 +39,7 @@ const SETTINGS = {
   fontFamily: 'serif',
   fontSize: 16,
   lineHeight: 1.85,
-  indentChars: 0,
+  indentChars: 2,
   tabSize: 4,
   insertSpaces: true,
   detectIndentation: false,
@@ -207,11 +207,11 @@ const PROBE = `(() => {
   return edits.length ? edits[edits.length - 1].text : null;
 })()`;
 
-/** 点一下左上角的设置按钮 */
+/** 点面板里的「在 VS Code 设置里打开」 */
 const PROBE_SETTINGS = `(() => {
-  const btn = document.querySelector('.moge-toolbar-btn');
-  if (!btn) return null;
-  btn.click();
+  const link = document.querySelector('.moge-panel-link');
+  if (!link) return null;
+  link.click();
   const msgs = window.__messages || [];
   return msgs.length ? msgs[msgs.length - 1].type : null;
 })()`;
@@ -231,6 +231,73 @@ const PROBE_DRAG = `(() => {
   return { before: Math.round(before), after: Math.round(frame.getBoundingClientRect().width) };
 })()`;
 
+/** 右上角的小面板：存在、圆角、能展开 */
+const PROBE_PANEL = `(() => {
+  const panel = document.querySelector('.moge-panel');
+  const btn = document.querySelector('.moge-toolbar-btn');
+  if (!panel || !btn) return null;
+  const cs = getComputedStyle(panel);
+  const before = panel.classList.contains('moge-panel-open');
+  btn.click();
+  const after = panel.classList.contains('moge-panel-open');
+  const rect = panel.getBoundingClientRect();
+  const result = {
+    borderRadius: cs.borderRadius,
+    opened: after,
+    wasOpen: before,
+    width: Math.round(rect.width),
+    controls: panel.querySelectorAll('[data-key]').length,
+    stats: panel.querySelectorAll('[data-stat]').length,
+  };
+  btn.click(); /* 收回去 */
+  return result;
+})()`;
+
+/** Tab 在段落最前面 → 插入「N 个汉字」宽的缩进 */
+const PROBE_INDENT = `(() => {
+  const ed = window.__mogeEditor;
+  if (!ed) return null;
+  const m = ed.getModel();
+  const action = ed.getAction('moge.insertIndent');
+  if (!action) return { action: false };
+  m.setValue('段落第一行\\n第二段');
+  ed.setPosition({ lineNumber: 1, column: 1 });
+  action.run();
+  const afterStart = m.getLineContent(1);
+  /* 光标不在段首时 → 走原生 insertTab */
+  ed.setPosition({ lineNumber: 2, column: 3 });
+  action.run();
+  return { action: true, afterStart, second: m.getLineContent(2) };
+})()`;
+
+/** Ctrl + 滚轮缩放 */
+const PROBE_ZOOM = `(() => {
+  const ed = window.__mogeEditor;
+  const host = document.getElementById('moge-host');
+  if (!ed || !host) return null;
+  const before = getComputedStyle(document.querySelector('.monaco-editor .view-line')).fontSize;
+  host.dispatchEvent(new WheelEvent('wheel', {
+    deltaY: -100, ctrlKey: true, bubbles: true, cancelable: true,
+  }));
+  const after = getComputedStyle(document.querySelector('.monaco-editor .view-line')).fontSize;
+  return { before, after };
+})()`;
+
+/** 面板是不是落在正文列右边的空档里 */
+const PROBE_PANEL_POS = `(() => {
+  const panel = document.querySelector('.moge-panel');
+  const frame = document.querySelector('.moge-frame');
+  if (!panel || !frame) return null;
+  const p = panel.getBoundingClientRect();
+  const f = frame.getBoundingClientRect();
+  return {
+    panelRight: Math.round(p.right),
+    frameRight: Math.round(f.right),
+    windowRight: Math.round(window.innerWidth),
+    inGutter: p.right >= f.right - 2,
+  };
+})()`;
+
 module.exports = {
   SAMPLE,
   SETTINGS,
@@ -240,4 +307,8 @@ module.exports = {
   PROBE,
   PROBE_SETTINGS,
   PROBE_DRAG,
+  PROBE_PANEL,
+  PROBE_INDENT,
+  PROBE_ZOOM,
+  PROBE_PANEL_POS,
 };

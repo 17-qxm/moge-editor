@@ -98,12 +98,45 @@ code --install-extension moge-editor-0.2.0.vsix
 
 ### 3. 界面上的设置按钮
 
-正文列的**右上角**有个「调节滑杆」按钮，点一下直接跳到 VS Code 的设置页并过滤到「墨阁编辑器」
-（等价于 `Ctrl+,` 然后搜 `moge`）。
+正文列**右上角**（窗口的最右上角）有个「调节滑杆」按钮，点一下展开一个**圆角矩形小面板**：
 
-图标颜色跟着 VS Code 主题走（浅色主题近黑、深色主题浅灰），平时半透明，鼠标移上去变实并浮出底色。
+- 面板展开时带一点**放大动画**（淡出 → 淡入 + 轻微缩放，`cubic-bezier` 带回弹）；
+- 面板贴着按钮往左展开，正好落在**正文列右边那道空档**里，不压正文；
+- 标题栏的 ▾ / ▸ 可以把面板收起来，只留一条标题。
 
-### 4. 命令
+| 面板里的东西 | 说明 |
+| --- | --- |
+| 满行两端对齐 | 开关 |
+| 打字机模式 | 开关 |
+| 段首缩进 | 无 / 2 个汉字 / 4 个汉字 |
+| 明暗 | 跟随 VS Code / 暗黑 / 亮色 |
+| 配色 | 墨阁 / 羊皮纸 / 水墨 / 黑白 |
+| 字号 | − / + 步进（右边显示当前缩放倍率） |
+| 每日目标 | 直接填字数 |
+| 字数 / 字符 / 段落 / 行数 | 当前文件的一览 |
+| 在 VS Code 设置里打开 | 跳到 VS Code 的「墨阁编辑器」设置页 |
+
+面板里的改动会**立刻**作用到编辑器（写进 VS Code 的用户设置）。
+
+### 4. 段首缩进按「汉字」算
+
+光标在**段落最前面**按 Tab，插入的是「N 个汉字宽」的缩进（默认 2 个汉字）。
+换算靠实测的空格宽度：一个空格 = 0.5 个汉字时，2 个汉字 = 4 个空格；
+字体变了、空格宽度不是 0.5 时，按汉字数换算，缩进宽度始终是 2 个汉字 ✓。
+
+其它位置的 Tab 走 Monaco 原生行为（`moge.tabSize` / `moge.insertSpaces`）。
+
+### 5. Ctrl + 滚轮缩放
+
+`Ctrl`（macOS 是 `⌘`）+ 鼠标滚轮缩放文字大小，和 VS Code 一样。
+
+- 倍率**按文件记住**（和正文列宽度一样存在 webview state 里）；
+- 面板的字号右边会显示当前倍率（如 `×1.2`）；
+- 想要「**跟随 VS Code**」：打开 `moge.zoomSyncToVSCode`，
+  缩放时会同步改 VS Code 自己的 `editor.fontSize`，旁边的原生编辑器也跟着变；
+- 不想跟就关掉（默认关），墨阁的缩放只影响自己。
+
+### 6. 命令
 
 命令面板（`Ctrl+Shift+P`）里搜「墨阁」：
 
@@ -115,13 +148,14 @@ code --install-extension moge-editor-0.2.0.vsix
 | 墨阁：切换编辑器配色 | 墨阁 → 羊皮纸 → 水墨 → 黑白 |
 | 墨阁：清除段首空格 | 把当前文件每一行行首的空格 / 制表符 / 全角空格去掉 |
 | 墨阁：放大 / 缩小字号 | |
-| 墨阁：查看字数统计 | 打开统计面板（字数 / 字符数 / 段落数 / 行数 / 选区） |
+| 墨阁：查看字数统计 | 发一条通知（字数 / 字符数 / 段落数 / 行数 / 选区 / 今日新增） |
 | 墨阁：把 .md / .txt 的默认编辑器设为墨阁 | |
 
-状态栏右侧常驻 **字数**（点击即统计面板），口径与网页版一致：
-**汉字逐字计 1，英文 / 数字按词计 1，标点与空白不计**。
+状态栏右侧常驻 **字数 + 字符数**（有选区补「选 N」，设了每日目标再补「今日 x/y」），
+悬浮展开全部明细；**点击发一条通知**（不再弹页面）。
+口径与网页版一致：**汉字逐字计 1，英文 / 数字按词计 1，标点与空白不计**。
 
-### 5. 设置项
+### 6. 设置项
 
 全部在 `moge.*` 下（`Ctrl+,` 搜「墨阁」）：
 
@@ -131,7 +165,8 @@ code --install-extension moge-editor-0.2.0.vsix
 | `moge.fontFamily` | `serif` | `serif` / `sans` |
 | `moge.fontSize` | `16` | 字号（px） |
 | `moge.lineHeight` | `1.85` | 行高倍数 |
-| `moge.indentChars` | — | **已废弃**：假段首缩进已移除，改用 `moge.tabSize` / `moge.insertSpaces` |
+| `moge.indentChars` | `2` | 段首缩进（**按汉字算**）：光标在段落最前面按 Tab 插入这么多个汉字宽的缩进 |
+| `moge.dailyGoal` | `0` | 每日目标字数（0 = 不设）；状态栏与面板会显示今日进度 |
 | `moge.typewriter` | `false` | 打字机模式 |
 | `moge.theme.mode` | `vscode` | 明暗模式：`vscode` 跟随 VS Code / `dark` 强制暗黑 / `light` 强制亮色 |
 | `moge.theme.palette` | `moge` | 配色预设：`moge` 墨阁 / `paper` 羊皮纸 / `ink` 水墨 / `mono` 黑白 |
@@ -152,6 +187,8 @@ code --install-extension moge-editor-0.2.0.vsix
 | `moge.insertSpaces` | `true` | 按 Tab 插空格（关掉就插制表符） |
 | `moge.detectIndentation` | `false` | 自动探测文件里已有的缩进方式 |
 | `moge.spaceWidth` | `half` | 一个空格多大：`half` = 0.5 个汉字（中文排版习惯）/ `latin` = 跟随拉丁字体（更窄） |
+| `moge.mouseWheelZoom` | `true` | Ctrl（macOS 是 ⌘）+ 滚轮缩放文字 |
+| `moge.zoomSyncToVSCode` | `false` | 缩放时同步改 VS Code 的 `editor.fontSize`（「跟随 VS Code」） |
 | `moge.showWhitespace` | `selection` | 空白字符显示 |
 | `moge.guides` | `false` | 缩进参考线 |
 | `moge.columnSelection` | `false` | 列选择 |

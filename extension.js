@@ -20,6 +20,12 @@ const CountWords = require('./lib/count-words.js');
 const VIEW_TYPE = 'moge.editor';
 const SECTION = 'moge';
 
+/* 面板里的控件名 → VS Code 设置项名 */
+const SETTING_KEY_MAP = {
+  themeMode: 'theme.mode',
+  themePalette: 'theme.palette',
+};
+
 /* ------------------------------------------------------------------ 设置 */
 
 /** 读取 moge.* 配置（webview 与主进程共用同一份口径） */
@@ -54,6 +60,10 @@ function readSettings() {
     fontFamily: get('fontFamily', 'serif'),
     fontSize: Number(get('fontSize', 16)),
     lineHeight: Number(get('lineHeight', 1.85)),
+    mouseWheelZoom: get('mouseWheelZoom', true) !== false,
+    zoomSyncToVSCode: !!get('zoomSyncToVSCode', false),
+    indentChars: Number(get('indentChars', 2)),
+    dailyGoal: Number(get('dailyGoal', 0)),
     spaceWidth: get('spaceWidth', 'half'),
     typewriter: !!get('typewriter', false),
     tabSize: indent.tabSize,
@@ -202,49 +212,6 @@ function editorHtml(webview, extensionUri) {
 </html>`;
 }
 
-/** 字数统计面板 */
-function statsHtml(webview, extensionUri, stats, fileName, selection) {
-  const media = vscode.Uri.joinPath(extensionUri, 'media');
-  const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'moge-editor.css'));
-  const n = nonce();
-  const csp = [
-    "default-src 'none'",
-    `style-src ${webview.cspSource} 'unsafe-inline'`,
-    `script-src ${webview.cspSource} 'nonce-${n}'`,
-  ].join('; ');
-  const rows = [
-    ['字数（净字）', stats.words],
-    ['字符数', stats.chars],
-    ['字符数（不含空白）', stats.charsNoSpace],
-    ['段落数', stats.paragraphs],
-    ['行数', stats.lines],
-  ];
-  const selRows = selection
-    ? [
-        ['选区字数', selection.words],
-        ['选区字符数', selection.chars],
-      ]
-    : [];
-  const body = rows
-    .concat(selRows)
-    .map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`)
-    .join('');
-  return `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="${csp}" />
-<link rel="stylesheet" href="${styleUri}" />
-<title>墨阁 · 字数统计</title>
-</head>
-<body class="moge-stats">
-<h1>${escapeHtml(fileName || '')}</h1>
-<table>${body}</table>
-<p class="moge-stats-hint">口径：汉字逐字计 1，英文 / 数字按词计 1，标点与空白不计。</p>
-</body>
-</html>`;
-}
-
 function escapeHtml(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;',
@@ -369,6 +336,32 @@ class EditorSession {
         this.spaceRatio = typeof msg.ratio === 'number' ? msg.ratio : null;
         Manager.refreshStatus();
         break;
+      case 'zoom': {
+        /* Ctrl + 滚轮缩放：可选同步到 VS Code 的 editor.fontSize（「跟随 VS Code」） */
+        this.zoomFactor = typeof msg.factor === 'number' ? msg.factor : 1;
+        this.zoomFontSize = Number(msg.fontSize) || 0;
+        if (readSettings().zoomSyncToVSCode && this.zoomFontSize) {
+          await vscode.workspace
+            .getConfiguration('editor')
+            .update('fontSize', this.zoomFontSize, vscode.ConfigurationTarget.Global);
+        }
+        Manager.refreshStatus();
+        break;
+      }
+      case 'openSettings':
+        await vscode.commands.executeCommand('workbench.action.openSettings', 'moge');
+        break;
+      case 'setSetting': {
+        /* 面板里改了设置 → 写回 VS Code 用户设置（配置变化会推回 webview） */
+        const key = SETTING_KEY_MAP[msg.key] || msg.key;
+        if (!key) break;
+        let value = msg.value;
+        if (key === 'indentChars' || key === 'fontSize' || key === 'dailyGoal') {
+          value = Math.max(0, Number(value) || 0);
+        }
+        await updateSetting(key, value);
+        break;
+      }
       default:
         break;
     }
@@ -454,10 +447,15 @@ class Manager {
     const today = readDailyWords(Manager.context, s.document.uri);
     const space = s.spaceRatio;
     const indent = readSettings();
+    const goal = Number(indent.dailyGoal) || 0;
 
-    /* 正文：1,234 字（有选区时补一句「选 12」） */
-    let text = `$(pencil) ${formatNumber(stats.words)} 字`;
+    /*
+     * 状态栏正文：字数 + 字符数（有选区补「选 N」，有目标补「今日 x/y」）
+     * 例：✎ 1,234 字 · 2,345 字符 · 今日 320/1,000
+     */
+    let text = `$(pencil) ${formatNumber(stats.words)} 字 · ${formatNumber(stats.chars)} 字符`;
     if (sel && sel.words) text += ` · 选 ${formatNumber(sel.words)}`;
+    if (goal) text += ` · 今日 ${formatNumber(today)}/${formatNumber(goal)}`;
     Manager.status.text = text;
 
     const rows = [
@@ -472,9 +470,19 @@ class Manager {
       rows.push(`- 选中：${formatNumber(sel.words)} 字 / ${formatNumber(sel.chars)} 字符`);
     }
     if (today) rows.push(`- 今日新增：+${formatNumber(today)} 字`);
+    if (goal) {
+      rows.push(`- 每日目标：${formatNumber(goal)} 字（${Math.min(100, Math.round((today / goal) * 100))}%）`);
+    }
     if (space) rows.push(`- 空格宽度：${space} 个汉字`);
+    if (s.zoomFactor && s.zoomFactor !== 1) {
+      rows.push(`- 缩放：×${s.zoomFactor.toFixed(1)}（Ctrl + 滚轮）`);
+    }
     rows.push(`- 缩进：${indent.tabSize} ${indent.insertSpaces ? '空格' : '制表符'}`);
     if (indent.followVSCodeIndent) rows.push('- 缩进设置：跟随 VS Code');
+    if (indent.indentChars) {
+      rows.push(`- 段首缩进：${indent.indentChars} 个汉字（Tab 在段首时插入）`);
+    }
+    rows.push('', '_口径：汉字逐字计 1，英文 / 数字按词计 1，标点与空白不计。_');
 
     Manager.status.tooltip = new vscode.MarkdownString(rows.join('\n'));
     Manager.status.show();
@@ -599,27 +607,29 @@ function registerCommands() {
       vscode.window.showInformationMessage('墨阁：当前没有用墨阁编辑器打开的文件。');
       return;
     }
-    const panel = vscode.window.createWebviewPanel(
-      'moge.stats',
-      `墨阁 · 字数统计 — ${session.document.fileName || ''}`,
-      vscode.ViewColumn.Beside,
-      { enableScripts: false, retainContextWhenHidden: true }
-    );
-    const render = () => {
-      const stats = computeStats(session.document.getText());
-      panel.webview.html = statsHtml(
-        panel.webview,
-        Manager.extensionUri,
-        stats,
-        session.document.fileName,
-        session.selection
+    /* 点状态栏 → 发一条通知（不弹页面） */
+    const stats = session.stats || computeStats(session.document.getText());
+    const goal = Number(readSettings().dailyGoal) || 0;
+    const today = readDailyWords(Manager.context, session.document.uri);
+    const lines = [
+      `**${session.document.fileName || ''}**`,
+      '',
+      `字数（净字）：${formatNumber(stats.words)}`,
+      `字符数：${formatNumber(stats.chars)}`,
+      `段落数：${formatNumber(stats.paragraphs)}`,
+      `行数：${formatNumber(stats.lines)}`,
+    ];
+    if (session.selection && session.selection.words) {
+      lines.push(`选中：${formatNumber(session.selection.words)} 字`);
+    }
+    if (today) lines.push(`今日新增：+${formatNumber(today)} 字`);
+    if (goal) {
+      lines.push(
+        `每日目标：${formatNumber(goal)} 字（${Math.min(100, Math.round((today / goal) * 100))}%）`
       );
-    };
-    render();
-    const sub = vscode.workspace.onDidChangeTextDocument((e) => {
-      if (e.document === session.document) render();
-    });
-    panel.onDidDispose(() => sub.dispose());
+    }
+    lines.push('_口径：汉字逐字计 1，英文 / 数字按词计 1，标点与空白不计。_');
+    vscode.window.showInformationMessage(lines.join('\n'));
   });
 
   cmd('moge.setDefaultEditor', async () => {
