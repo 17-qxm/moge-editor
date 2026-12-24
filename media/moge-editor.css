@@ -104,12 +104,13 @@ body {
 }
 
 /*
- * 小面板：圆角矩形，展开时带一点「放大」动画。
- * 位置贴着按钮往左展开 —— 正好落在正文列右边那道空档里，不压正文。
+ * 小面板：圆角矩形。
+ * 收起时缩成图标那么大（scale 0.12，变换原点定在右上角 = 图标的位置），
+ * 打开时「长大」成面板 —— 看起来就是图标放大变成了这个设置页。
  */
 .moge-panel {
   position: absolute;
-  top: 34px;
+  top: 0;
   right: 0;
   width: 216px;
   border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
@@ -120,23 +121,28 @@ body {
   font-family: var(--vscode-font-family);
   font-size: 12px;
   color: var(--vscode-foreground, #1f1f1f);
-  /* 收起态：淡出 + 缩小一点；展开态：放大回来 */
   opacity: 0;
-  transform: scale(0.9) translateY(-6px);
+  transform: scale(0.12);
   transform-origin: top right;
   pointer-events: none;
   visibility: hidden;
-  transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.15),
-    visibility 0s linear 0.18s;
+  transition: opacity 0.14s ease, transform 0.2s cubic-bezier(0.2, 0.9, 0.3, 1.12),
+    visibility 0s linear 0.2s;
 }
 
 .moge-panel-open {
   opacity: 1;
-  transform: scale(1) translateY(0);
+  transform: scale(1);
   pointer-events: auto;
   visibility: visible;
-  transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.2, 0.9, 0.3, 1.15),
+  transition: opacity 0.14s ease, transform 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.12),
     visibility 0s linear 0s;
+}
+
+/* 面板展开时，图标淡出（它已经「变成」面板了） */
+.moge-toolbar-open .moge-toolbar-btn {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .moge-panel-head {

@@ -437,7 +437,7 @@ class Manager {
 
   static refreshStatus() {
     if (!Manager.status) return;
-    const s = Manager.active;
+    const s = activeMogeSession();
     if (!s) {
       Manager.status.hide();
       return;
@@ -500,6 +500,25 @@ function currentThemeKind() {
   const kind = vscode.window.activeColorTheme && vscode.window.activeColorTheme.kind;
   // vscode.ColorThemeKind: Light = 1, Dark = 2, HighContrast = 3, HighContrastLight = 4
   return kind === 1 ? 'light' : kind === 2 ? 'dark' : 'hc';
+}
+
+/**
+ * 当前活动标签是不是「墨阁编辑器」，以及是哪一个会话。
+ *
+ * 不能只看 Manager.active —— 那个只是「最近一次激活过的会话」，
+ * 切到别的编辑器后它还在，点状态栏就会对着旧文件发通知（看着像没反应）。
+ * 这里以活动标签为准：TabInputCustom 带 viewType，能判断是不是我们的编辑器。
+ */
+function activeMogeSession() {
+  const groups = vscode.window.tabGroups;
+  const tab = groups && groups.activeTabGroup && groups.activeTabGroup.activeTab;
+  const input = tab && tab.input;
+  if (!input || input.viewType !== VIEW_TYPE) return null;
+  const uri = input.uri ? input.uri.toString() : '';
+  for (const s of Manager.sessions) {
+    if (s.document.uri.toString() === uri) return s;
+  }
+  return Manager.active;
 }
 
 /* --------------------------------------------------------------- Provider */
@@ -602,34 +621,54 @@ function registerCommands() {
   });
 
   cmd('moge.showStats', async () => {
-    const session = Manager.active;
+    const session = activeMogeSession();
     if (!session) {
-      vscode.window.showInformationMessage('墨阁：当前没有用墨阁编辑器打开的文件。');
+      vscode.window.showInformationMessage(
+        '墨阁：当前活动的不是墨阁编辑器（用墨阁编辑器打开 .txt / .md 再点这里）。'
+      );
       return;
     }
     /* 点状态栏 → 发一条通知（不弹页面） */
     const stats = session.stats || computeStats(session.document.getText());
     const goal = Number(readSettings().dailyGoal) || 0;
     const today = readDailyWords(Manager.context, session.document.uri);
-    const lines = [
-      `**${session.document.fileName || ''}**`,
-      '',
-      `字数（净字）：${formatNumber(stats.words)}`,
-      `字符数：${formatNumber(stats.chars)}`,
-      `段落数：${formatNumber(stats.paragraphs)}`,
-      `行数：${formatNumber(stats.lines)}`,
-    ];
+    const name = session.document.fileName || '';
+    const summary = [
+      `字数 ${formatNumber(stats.words)}`,
+      `字符 ${formatNumber(stats.chars)}`,
+      `段落 ${formatNumber(stats.paragraphs)}`,
+      `行 ${formatNumber(stats.lines)}`,
+    ].join(' · ');
+    const extra = [];
     if (session.selection && session.selection.words) {
-      lines.push(`选中：${formatNumber(session.selection.words)} 字`);
+      extra.push(`选中 ${formatNumber(session.selection.words)} 字`);
     }
-    if (today) lines.push(`今日新增：+${formatNumber(today)} 字`);
+    if (today) extra.push(`今日 +${formatNumber(today)} 字`);
     if (goal) {
-      lines.push(
-        `每日目标：${formatNumber(goal)} 字（${Math.min(100, Math.round((today / goal) * 100))}%）`
+      extra.push(
+        `目标 ${formatNumber(goal)} 字（${Math.min(100, Math.round((today / goal) * 100))}%）`
       );
     }
-    lines.push('_口径：汉字逐字计 1，英文 / 数字按词计 1，标点与空白不计。_');
-    vscode.window.showInformationMessage(lines.join('\n'));
+    const copyText = [
+      `${name}`,
+      `字数 ${formatNumber(stats.words)}`,
+      `字符 ${formatNumber(stats.chars)}`,
+      `段落 ${formatNumber(stats.paragraphs)}`,
+      `行数 ${formatNumber(stats.lines)}`,
+      ...extra,
+    ].join('\n');
+
+    const choice = await vscode.window.showInformationMessage(
+      `${name ? name + ' · ' : ''}${summary}${extra.length ? ' · ' + extra.join(' · ') : ''}`,
+      '复制统计',
+      '查看每日目标'
+    );
+    if (choice === '复制统计') {
+      await vscode.env.clipboard.writeText(copyText);
+      vscode.window.setStatusBarMessage('墨阁：统计已复制到剪贴板', 2000);
+    } else if (choice === '查看每日目标') {
+      await vscode.commands.executeCommand('workbench.action.openSettings', 'moge.dailyGoal');
+    }
   });
 
   cmd('moge.setDefaultEditor', async () => {
@@ -669,6 +708,13 @@ function activate(context) {
   );
 
   context.subscriptions.push(vscode.window.onDidChangeTextEditorSelection(() => Manager.refreshStatus()));
+
+  /* 活动标签变了 → 状态栏跟着换（只有墨阁编辑器打开时才显示） */
+  if (vscode.window.tabGroups && vscode.window.tabGroups.onDidChangeTabs) {
+    context.subscriptions.push(
+      vscode.window.tabGroups.onDidChangeTabs(() => Manager.refreshStatus())
+    );
+  }
 
   registerCommands();
 

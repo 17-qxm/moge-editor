@@ -238,6 +238,9 @@ const PROBE_PANEL = `(() => {
   if (!panel || !btn) return null;
   const cs = getComputedStyle(panel);
   const before = panel.classList.contains('moge-panel-open');
+  /* 量最终状态：先关掉过渡 */
+  panel.style.transition = 'none';
+  if (btn) btn.style.transition = 'none';
   btn.click();
   const after = panel.classList.contains('moge-panel-open');
   const rect = panel.getBoundingClientRect();
@@ -248,8 +251,12 @@ const PROBE_PANEL = `(() => {
     width: Math.round(rect.width),
     controls: panel.querySelectorAll('[data-key]').length,
     stats: panel.querySelectorAll('[data-stat]').length,
+    iconFaded: btn ? getComputedStyle(btn).opacity : null,
+    toolbarOpen: document.querySelector('.moge-toolbar').classList.contains('moge-toolbar-open'),
   };
   btn.click(); /* 收回去 */
+  panel.style.transition = '';
+  if (btn) btn.style.transition = '';
   return result;
 })()`;
 

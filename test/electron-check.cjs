@@ -148,6 +148,11 @@ app.whenReady().then(async () => {
         if (!/px/.test(panel.borderRadius)) fail('面板不是圆角：' + panel.borderRadius);
         if (panel.controls < 5) fail('面板里的控件太少：' + panel.controls);
         if (panel.stats < 4) fail('面板里的字数项太少：' + panel.stats);
+        /* 面板展开时图标要淡出（图标「长大变成」面板） */
+        if (!panel.toolbarOpen) fail('展开时没给工具条加 moge-toolbar-open');
+        if (panel.iconFaded !== null && Number(panel.iconFaded) > 0.2) {
+          fail('面板展开后图标没有淡出：opacity=' + panel.iconFaded);
+        }
       }
 
       /* Tab 在段落最前面 → 插入「2 个汉字」宽的缩进（4 个空格，因为空格 = 0.5 汉字） */

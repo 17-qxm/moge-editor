@@ -55,7 +55,8 @@ class FakeUri {
     this.path = fsPath;
   }
   toString() {
-    return 'file://' + this.fsPath.replace(/\\/g, '/');
+    /* 统一成正斜杠：HTML 里的资源路径与 URI 比较都用这个形式 */
+    return this.fsPath.replace(/\\/g, '/');
   }
   static joinPath(base, ...parts) {
     return new FakeUri(path.join(base.fsPath, ...parts));
@@ -181,6 +182,20 @@ const vscodeStub = {
   },
   window: {
     activeColorTheme: { kind: 2 },
+    /* 活动标签：测试里用 __activeUri 指向当前打开的墨阁编辑器 */
+    tabGroups: {
+      activeTabGroup: {
+        activeTab: {
+          input: {
+            viewType: 'moge.editor',
+            uri: {
+              toString: () => vscodeStub.__activeUri || '',
+            },
+          },
+        },
+      },
+      onDidChangeTabs: () => ({ dispose() {} }),
+    },
     registerCustomEditorProvider(viewType, provider, options) {
       registeredCustomEditors.push({ viewType, provider, options });
       return { dispose() {} };
@@ -425,6 +440,32 @@ test('每个设置项都真的被读到了', () => {
       '设置项 ' + key + ' 没有被 extension.js 读取（改了也不会生效）'
     );
   }
+});
+
+test('点状态栏 → 发通知（不是弹页面）', async () => {
+  const doc = new FakeDocument(path.join(EXT, 'stats.md'), '一行\n两行\n三行\n');
+  docs.set(doc.fsPath, doc);
+  const panel = makePanel();
+  const provider = registeredCustomEditors[0].provider;
+  await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
+  panel.receive({ type: 'ready' });
+  panel.receive({ type: 'stats', stats: { words: 7, chars: 9, paragraphs: 3, lines: 3 } });
+
+  const shown = [];
+  const original = vscodeStub.window.showInformationMessage;
+  vscodeStub.window.showInformationMessage = (msg) => {
+    shown.push(msg);
+    return Promise.resolve(undefined);
+  };
+  vscodeStub.__activeUri = doc.uri.fsPath;
+  try {
+    await registeredCommands.get('moge.showStats')();
+  } finally {
+    vscodeStub.window.showInformationMessage = original;
+  }
+  assert.ok(shown.length === 1, '点状态栏没有发出通知');
+  assert.ok(/7/.test(shown[0]), '通知里没有字数：' + shown[0]);
+  assert.ok(/3/.test(shown[0]), '通知里没有段落数：' + shown[0]);
 });
 
 test('字数统计口径：汉字逐字 + 英文按词', () => {

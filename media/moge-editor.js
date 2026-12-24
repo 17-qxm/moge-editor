@@ -579,7 +579,8 @@ function createToolbar(host) {
   btn.addEventListener('mousedown', (e) => e.preventDefault());
   btn.addEventListener('click', () => {
     const open = panel.classList.toggle('moge-panel-open');
-    btn.classList.toggle('moge-toolbar-btn-active', open);
+    /* 面板展开时图标淡出 —— 它已经「长大变成」面板了 */
+    bar.classList.toggle('moge-toolbar-open', open);
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   });
 
