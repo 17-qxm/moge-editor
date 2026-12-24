@@ -357,6 +357,9 @@ function buildOptions() {
 /* 实测出来的「一个空格 = 几个汉字宽」（applySpaceWidth 会更新） */
 let spaceRatio = null;
 
+/* 最近一次 markdown 扫描结果（统计可见文本时用） */
+let markdownScan = null;
+
 /* Ctrl + 滚轮的缩放倍率（1 = 100%），按文件记住 */
 let zoomFactor = 1;
 
@@ -462,6 +465,61 @@ function registerTabAction() {
   });
 }
 
+/* ------------------------------------------------------------ Markdown */
+
+/**
+ * Markdown 实时渲染（像 Typora 那样）：
+ * 扫一遍文本，把「标题 / 粗体 / 行内代码 / 引用 …」翻译成 Monaco 装饰，
+ * 语法标记用 .moge-md-hide 藏起来，看起来就是排好版的稿子。
+ *
+ * 扫描器 lib/markdown.js 与 Node 侧共用一份（webview 里以普通脚本引入）。
+ */
+function refreshMarkdown() {
+  if (!model || !editor) return;
+  const api = globalThis.Markdown;
+  const view = globalThis.MarkdownView;
+  if (!api || !view) return;
+  try {
+    if (!settings || settings.markdown === false) {
+      view.applyMarkdown(editor, model, { blocks: [], inlines: [] }, { fontSize: effectiveFontSize(), lineHeight: 24 });
+      return;
+    }
+    const text = model.getValue();
+    const scan = api.scan(text);
+    const lineHeight = editor.getOption(monaco.editor.EditorOption.lineHeight) || 24;
+    view.applyMarkdown(editor, model, scan, {
+      fontSize: effectiveFontSize(),
+      lineHeight,
+    });
+    markdownScan = scan;
+  } catch (e) {
+    /* 渲染失败不影响编辑 */
+    console.warn('[moge] markdown 渲染失败：', e);
+  }
+}
+
+/** 统计用的「可见文本」：把链接地址之类的语法尾巴去掉（标记本身不含词，不影响字数） */
+function visibleText(text, scan) {
+  if (!scan || !scan.inlines || !scan.inlines.length) return text;
+  const cuts = [];
+  for (const inl of scan.inlines) {
+    if (inl.type !== 'link' && inl.type !== 'image') continue;
+    if (typeof inl.end === 'number' && typeof inl.markerEnd === 'number' && inl.markerEnd > inl.end) {
+      cuts.push([inl.end, inl.markerEnd]);
+    }
+  }
+  if (!cuts.length) return text;
+  cuts.sort((a, b) => a[0] - b[0]);
+  let out = '';
+  let pos = 0;
+  for (const [from, to] of cuts) {
+    if (from < pos) continue;
+    out += text.slice(pos, from);
+    pos = to;
+  }
+  return out + text.slice(pos);
+}
+
 /* --------------------------------------------------------------- 打字机 */
 
 /** 打字机模式：让光标所在行停在视窗靠上位置 */
@@ -504,14 +562,16 @@ function pushStats() {
     if (!model) return;
     const sel = editor ? editor.getSelection() : null;
     const selText = sel && !sel.isEmpty() ? model.getValueInRange(sel) : '';
+    /* 字数按「可见文本」算：链接地址之类的语法尾巴不算字 */
+    const visible = visibleText(model.getValue(), markdownScan);
     vscode.postMessage({
       type: 'stats',
-      stats: computeStats(model.getValue()),
+      stats: computeStats(visible),
       selection: selText
         ? { words: countWords(selText), chars: selText.length }
         : null,
     });
-    syncPanelStats(computeStats(model.getValue()));
+    syncPanelStats(computeStats(visible));
     /* 顺带报一下实测的空格宽度（一个空格 = 几个汉字） */
     const ratio = applySpaceWidth();
     if (ratio !== null) vscode.postMessage({ type: 'space', ratio });
@@ -602,16 +662,8 @@ function buildPanel() {
   const head = document.createElement('div');
   head.className = 'moge-panel-head';
   head.innerHTML = '<span class="moge-panel-title">墨阁</span>';
-  const collapse = document.createElement('button');
-  collapse.className = 'moge-panel-collapse';
-  collapse.title = '收起 / 展开';
-  collapse.textContent = '▾';
-  collapse.addEventListener('mousedown', (e) => e.preventDefault());
-  collapse.addEventListener('click', () => {
-    panel.classList.toggle('moge-panel-collapsed');
-    collapse.textContent = panel.classList.contains('moge-panel-collapsed') ? '▸' : '▾';
-  });
-  head.appendChild(collapse);
+  /* 收起不用单独按钮：面板右上角那颗图标就是「缩回小按钮」的开关 */
+  head.title = '点右上角的图标可以缩回小按钮';
 
   const body = document.createElement('div');
   body.className = 'moge-panel-body';
@@ -937,12 +989,15 @@ function createEditor(text, eol) {
   registerTabAction();
   applyIndentation();
   applySpaceWidth();
+  refreshMarkdown();
   syncPanel();
   /* 调试 / 自动化用的把手（浏览器控制台里可以直接摸到编辑器） */
   globalThis.__mogeEditor = editor;
+  globalThis.__mogeRefreshMarkdown = refreshMarkdown;
 
   model.onDidChangeContent(() => {
     if (suppress) return;
+    refreshMarkdown();
     pushEdit();
     pushStats();
   });
@@ -985,6 +1040,7 @@ window.addEventListener('message', (event) => {
       applyIndentation();
       applySpaceWidth();
       applyTheme();
+      refreshMarkdown();
       syncPanel();
       if (settings.typewriter) centerCursor();
       break;

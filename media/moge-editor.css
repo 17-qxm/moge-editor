@@ -72,6 +72,8 @@ body {
 }
 
 .moge-toolbar-btn {
+  position: relative;
+  z-index: 2; /* 压在面板之上：展开时它就是面板右上角那颗「收回去」的按钮 */
   display: flex;
   align-items: center;
   justify-content: center;
@@ -139,17 +141,18 @@ body {
     visibility 0s linear 0s;
 }
 
-/* 面板展开时，图标淡出（它已经「变成」面板了） */
+/* 面板展开时，图标留在右上角 —— 它就是「收回去」那颗按钮 */
 .moge-toolbar-open .moge-toolbar-btn {
-  opacity: 0;
-  pointer-events: none;
+  opacity: 1;
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
 }
 
 .moge-panel-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 8px 8px 13px;
+  /* 右侧给那颗「收回去」的图标留位置 */
+  padding: 8px 36px 8px 13px;
   border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.28));
   background: var(--vscode-editorWidget-background, #ffffff);
 }

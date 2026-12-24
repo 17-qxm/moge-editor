@@ -341,8 +341,8 @@ test('页面里挂了打补丁的 Monaco 与 CSP', async () => {
   assert.ok(/worker-src[^;]*blob:/.test(panel.webview.html), 'worker-src 必须允许 blob:');
   assert.deepStrictEqual(
     panel.webview.options.localResourceRoots.map((u) => u.fsPath),
-    [path.join(EXT, 'media')],
-    '本地资源根应是 media/'
+    [path.join(EXT, 'media'), EXT],
+    '本地资源根应是 media/ 与扩展根目录（lib/ 下的扫描器要用）'
   );
 });
 

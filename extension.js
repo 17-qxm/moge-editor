@@ -65,6 +65,7 @@ function readSettings() {
     indentChars: Number(get('indentChars', 2)),
     dailyGoal: Number(get('dailyGoal', 0)),
     spaceWidth: get('spaceWidth', 'half'),
+    markdown: get('markdown', true) !== false,
     typewriter: !!get('typewriter', false),
     tabSize: indent.tabSize,
     insertSpaces: indent.insertSpaces,
@@ -183,6 +184,10 @@ function editorHtml(webview, extensionUri) {
   const countUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'count-words.js'));
   const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'moge-editor.css'));
   const monacoCssUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'monaco', 'monaco.esm.css'));
+  const mdCssUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'markdown.css'));
+  /* 扫描器放在 lib/ 下（和 Node 侧共用一份），webview 直接引它 */
+  const mdScanUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'lib', 'markdown.js'));
+  const mdViewUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'markdown-view.js'));
   const n = nonce();
   const csp = [
     "default-src 'none'",
@@ -202,11 +207,14 @@ function editorHtml(webview, extensionUri) {
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="stylesheet" href="${monacoCssUri}" />
 <link rel="stylesheet" href="${styleUri}" />
+<link rel="stylesheet" href="${mdCssUri}" />
 <title>墨阁编辑器</title>
 </head>
 <body>
 <div id="moge-host" class="moge-host"></div>
 <script nonce="${n}" src="${countUri}"></script>
+<script nonce="${n}" src="${mdScanUri}"></script>
+<script nonce="${n}" src="${mdViewUri}"></script>
 <script nonce="${n}" type="module" src="${scriptUri}"></script>
 </body>
 </html>`;
@@ -531,7 +539,11 @@ class MogeEditorProvider {
   async resolveCustomTextEditor(document, webviewPanel, _token) {
     webviewPanel.webview.options = {
       enableScripts: true,
-      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'media')],
+      /* media/ 放编辑器资源；扩展根目录放 lib/（扫描器和 Node 侧共用一份） */
+      localResourceRoots: [
+        vscode.Uri.joinPath(this.extensionUri, 'media'),
+        this.extensionUri,
+      ],
     };
     webviewPanel.webview.html = editorHtml(webviewPanel.webview, this.extensionUri);
 
@@ -617,6 +629,15 @@ function registerCommands() {
     vscode.window.setStatusBarMessage(
       ok ? '墨阁：已清除段首空格' : '墨阁：清除段首空格失败',
       2500
+    );
+  });
+
+  cmd('moge.toggleMarkdown', async () => {
+    const cur = readSettings().markdown !== false;
+    await updateSetting('markdown', !cur);
+    vscode.window.setStatusBarMessage(
+      `墨阁：Markdown ${!cur ? '渲染模式' : '源码模式'}`,
+      2000
     );
   });
 

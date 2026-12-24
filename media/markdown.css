@@ -1,0 +1,129 @@
+﻿/* Markdown 渲染样式 —— 作用于 Monaco 渲染出的 span（inlineClassName）
+   注意：只有 .moge-md-hide 允许 display: none */
+
+/* 需要隐藏的语法标记 */
+.monaco-editor .moge-md-hide {
+  display: none;
+}
+
+/* 标题整体 */
+.monaco-editor .moge-md-heading {
+  font-weight: 600;
+}
+
+/* 各级标题：字号由容器上的 --moge-md-hN-size 变量控制 */
+.monaco-editor .moge-md-h1,
+.monaco-editor .moge-md-h2,
+.monaco-editor .moge-md-h3,
+.monaco-editor .moge-md-h4,
+.monaco-editor .moge-md-h5,
+.monaco-editor .moge-md-h6 {
+  font-weight: 600;
+}
+
+.monaco-editor .moge-md-h1 {
+  font-size: var(--moge-md-h1-size, 1.8em);
+  padding-top: 0.6em;
+  margin-top: 0.6em;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+}
+
+.monaco-editor .moge-md-h2 {
+  font-size: var(--moge-md-h2-size, 1.5em);
+  padding-top: 0.4em;
+  margin-top: 0.4em;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+}
+
+.monaco-editor .moge-md-h3 {
+  font-size: var(--moge-md-h3-size, 1.3em);
+  padding-top: 0.2em;
+  margin-top: 0.2em;
+}
+
+.monaco-editor .moge-md-h4 {
+  font-size: var(--moge-md-h4-size, 1.15em);
+}
+
+.monaco-editor .moge-md-h5 {
+  font-size: var(--moge-md-h5-size, 1.05em);
+}
+
+.monaco-editor .moge-md-h6 {
+  font-size: var(--moge-md-h6-size, 1em);
+}
+
+/* 行内强调 */
+.monaco-editor .moge-md-bold {
+  font-weight: 700;
+}
+
+.monaco-editor .moge-md-italic {
+  font-style: italic;
+}
+
+.monaco-editor .moge-md-strike {
+  text-decoration: line-through;
+}
+
+/* 行内代码 */
+.monaco-editor .moge-md-code {
+  font-family: var(--vscode-editor-font-family, Consolas, 'Courier New', monospace);
+  background-color: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.15));
+  border-radius: 3px;
+  padding: 0 0.3em;
+}
+
+/* 围栏代码块 */
+.monaco-editor .moge-md-codeblock {
+  font-family: var(--vscode-editor-font-family, Consolas, 'Courier New', monospace);
+  background-color: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.15));
+  border-radius: 4px;
+  padding: 0.4em 0.6em;
+}
+
+/* 引用 */
+.monaco-editor .moge-md-quote {
+  border-left: 3px solid var(--vscode-textBlockQuote-border, #6b6b6b);
+  background-color: var(--vscode-textBlockQuote-background, rgba(128, 128, 128, 0.1));
+  padding-left: 0.8em;
+  opacity: 0.85;
+  font-style: italic;
+}
+
+/* 列表行 */
+.monaco-editor .moge-md-list {
+  padding-left: 0.4em;
+}
+
+/* 分隔线：短横线（border-bottom + 宽度限制，inline-block 保持行内不换行）
+   文字本身要透明 —— 否则 '---' 会露出来 */
+.monaco-editor .moge-md-rule {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 220px;
+  margin: 0.2em 0;
+  vertical-align: middle;
+  color: transparent;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+}
+
+/* 表格 */
+.monaco-editor .moge-md-table {
+  font-family: var(--vscode-editor-font-family, Consolas, 'Courier New', monospace);
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  padding-bottom: 0.2em;
+}
+
+/* 链接 */
+.monaco-editor .moge-md-link {
+  color: var(--vscode-textLink-foreground, #3794ff);
+  text-decoration: underline;
+}
+
+/* 图片 */
+.monaco-editor .moge-md-image {
+  color: var(--vscode-textLink-foreground, #3794ff);
+  font-style: italic;
+}

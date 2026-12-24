@@ -81,6 +81,11 @@
         "command": "moge.setDefaultEditor",
         "title": "把 .md / .txt 的默认编辑器设为墨阁",
         "category": "墨阁"
+      },
+      {
+        "command": "moge.toggleMarkdown",
+        "title": "切换 Markdown 渲染（渲染模式 / 源码模式）",
+        "category": "墨阁"
       }
     ],
     "keybindings": [
@@ -288,6 +293,11 @@
           ],
           "default": "half",
           "description": "一个空格有多大。"
+        },
+        "moge.markdown": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "**Markdown 实时渲染**（像 Typora 那样）：标题、加粗、斜体、删除线、行内代码、引用、列表、表格、分隔线按排版显示，语法标记自动隐藏。关掉就是纯源码模式。"
         },
         "moge.mouseWheelZoom": {
           "type": "boolean",

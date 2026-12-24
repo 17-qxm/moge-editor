@@ -45,6 +45,7 @@ const SETTINGS = {
   detectIndentation: false,
   followVSCodeIndent: false,
   spaceWidth: process.env.MOGE_SPACE_WIDTH || 'half',
+  markdown: true,
   typewriter: false,
   themeMode: process.env.MOGE_THEME_MODE || 'vscode',
   themePalette: process.env.MOGE_THEME_PALETTE || 'moge',
@@ -68,6 +69,7 @@ const HARNESS_HTML = `<!DOCTYPE html>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' blob:;" />
 <link rel="stylesheet" href="/media/monaco/monaco.esm.css" />
 <link rel="stylesheet" href="/media/moge-editor.css" />
+<link rel="stylesheet" href="/media/markdown.css" />
 <title>墨阁编辑器 · 模拟 webview</title>
 </head>
 <body>
@@ -86,6 +88,8 @@ const HARNESS_HTML = `<!DOCTYPE html>
   window.__mogeSettings = ${JSON.stringify(SETTINGS)};
 </script>
 <script src="/media/count-words.js"></script>
+<script src="/lib/markdown.js"></script>
+<script src="/media/markdown-view.js"></script>
 <script type="module" src="/media/moge-editor.js"></script>
 <script>
   window.addEventListener('load', function () {
@@ -310,6 +314,49 @@ const PROBE_PANEL_POS = `(() => {
   };
 })()`;
 
+/** Markdown 实时渲染：先塞一段 markdown 进去（渲染是异步的，测量要等下一轮） */
+const PROBE_MARKDOWN_SET = `(() => {
+  const ed = window.__mogeEditor;
+  if (!ed) return null;
+  const m = ed.getModel();
+  const BT = String.fromCharCode(96);   /* 反引号，避开模板字符串里的转义 */
+  m.setValue([
+    '# 大标题',
+    '',
+    '这是一段 **加粗** 和 *斜体* 的文字，还有 ' + BT + '行内代码' + BT + '。',
+    '',
+    '> 一句引用',
+    '',
+    '- 列表项一',
+    '- 列表项二',
+  ].join('\\n'));
+  if (window.__mogeRefreshMarkdown) window.__mogeRefreshMarkdown();
+  /* 触发一次重绘（隐藏窗口里渲染是懒的） */
+  ed.layout();
+  return true;
+})()`;
+
+/** 再量：标题 / 粗体 / 隐藏标记有没有真的生效 */
+const PROBE_MARKDOWN = `(() => {
+  const hidden = Array.from(document.querySelectorAll('.monaco-editor .moge-md-hide'));
+  const h1 = document.querySelector('.monaco-editor .moge-md-h1');
+  const bold = document.querySelector('.monaco-editor .moge-md-bold');
+  const quote = document.querySelector('.monaco-editor .moge-md-quote');
+  const list = document.querySelector('.monaco-editor .moge-md-list');
+  const code = document.querySelector('.monaco-editor .moge-md-code');
+  return {
+    hiddenCount: hidden.length,
+    hiddenText: hidden.map((el) => el.textContent).join('').slice(0, 40),
+    allHidden: hidden.every((el) => getComputedStyle(el).display === 'none'),
+    hasH1: !!h1,
+    h1Size: h1 ? getComputedStyle(h1).fontSize : null,
+    hasBold: !!bold,
+    hasQuote: !!quote,
+    hasList: !!list,
+    hasCode: !!code,
+  };
+})()`;
+
 module.exports = {
   SAMPLE,
   SETTINGS,
@@ -323,4 +370,6 @@ module.exports = {
   PROBE_INDENT,
   PROBE_ZOOM,
   PROBE_PANEL_POS,
+  PROBE_MARKDOWN,
+  PROBE_MARKDOWN_SET,
 };

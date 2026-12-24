@@ -16,7 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow } = require('electron');
-const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS } = require('./harness.js');
+const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET } = require('./harness.js');
 
 /** #rrggbb -> rgb(r, g, b) */
 function hexToRgb(hex) {
@@ -150,8 +150,8 @@ app.whenReady().then(async () => {
         if (panel.stats < 4) fail('面板里的字数项太少：' + panel.stats);
         /* 面板展开时图标要淡出（图标「长大变成」面板） */
         if (!panel.toolbarOpen) fail('展开时没给工具条加 moge-toolbar-open');
-        if (panel.iconFaded !== null && Number(panel.iconFaded) > 0.2) {
-          fail('面板展开后图标没有淡出：opacity=' + panel.iconFaded);
+        if (panel.iconFaded !== null && Number(panel.iconFaded) < 0.6) {
+          fail('展开后右上角那颗图标不见了（它要留着当「缩回去」的开关）：opacity=' + panel.iconFaded);
         }
         /* 开关要胶囊形 */
         if (!panel.switchCount) fail('面板里没有胶囊开关');
@@ -181,6 +181,32 @@ app.whenReady().then(async () => {
       if (!pos) fail('测不到面板位置');
       else if (!pos.inGutter) {
         fail('面板压到正文列上了：' + JSON.stringify(pos));
+      }
+
+      /* Markdown 实时渲染（Typora 那样） */
+      await win.webContents.executeJavaScript(PROBE_MARKDOWN_SET);
+      await new Promise((r) => setTimeout(r, 700));
+      const md = await win.webContents.executeJavaScript(PROBE_MARKDOWN);
+      if (!md) fail('测不了 markdown 渲染');
+      else {
+        if (!md.hasH1) {
+          const diag = await win.webContents.executeJavaScript(
+            "JSON.stringify({text: (window.__mogeEditor.getModel().getValue()||'').slice(0,60)," +
+            " decos: (window.__mogeEditor.getModel().getAllDecorations()||[]).filter(function(d){return (d.options.description||'').indexOf('moge')===0;}).length," +
+            " md: typeof globalThis.Markdown, view: typeof globalThis.MarkdownView," +
+            " lines: document.querySelectorAll('.view-line').length," +
+            " h: (window.__mogeEditor.getContainerDomNode()||{clientHeight:0}).clientHeight})"
+          );
+          fail('标题没有按 markdown 渲染 ' + diag);
+        }
+        if (!md.hasBold) fail('粗体没有按 markdown 渲染');
+        if (!md.hasQuote) fail('引用没有按 markdown 渲染');
+        if (!md.hasList) fail('列表没有按 markdown 渲染');
+        if (!md.hasCode) fail('行内代码没有按 markdown 渲染');
+        if (!md.hiddenCount) fail('语法标记没有被隐藏');
+        if (!md.allHidden) fail('有语法标记没藏住');
+        const size = parseFloat(md.h1Size) || 0;
+        if (size < 16) fail('标题字号没放大：' + md.h1Size);
       }
 
       /* 居中正文列 + 可拖拽边缘 */

@@ -127,7 +127,31 @@ code --install-extension moge-editor-0.2.0.vsix
 
 其它位置的 Tab 走 Monaco 原生行为（`moge.tabSize` / `moge.insertSpaces`）。
 
-### 5. Ctrl + 滚轮缩放
+### 5. Markdown 实时渲染（像 Typora 那样）
+
+打开 `.md` 时**直接看到排好版的样子**，语法标记自动藏起来：
+
+| 语法 | 效果 |
+| --- | --- |
+| `# 标题` ~ `###### 标题` | 标记隐藏，字号放大（上限夹在行高里，不会被裁），h1/h2 带下边框 |
+| `**粗体**` / `*斜体*` / `~~删除线~~` | 标记隐藏，只留样式 |
+| `` `行内代码` `` | 标记隐藏，等宽 + 浅色底 |
+| `[文字](地址)` | 方括号与地址隐藏，文字是主题链接色 + 下划线 |
+| `![图](地址)` | 整段隐藏 |
+| `> 引用` | 每行的 `>` 隐藏，整块左边框 + 斜体 |
+| `- 列表` / `1. 列表` | 列表符号保留（留住列表感），整块上样式 |
+| `---` 分隔线 | 文字透明，只留一条短横线 |
+| 围栏代码块 | 围栏行隐藏，整块等宽 + 底色 |
+| 表格 | 分隔行隐藏，整块上样式 |
+
+- 开关：设置 `moge.markdown`，或命令 **墨阁：切换 Markdown 渲染（渲染模式 / 源码模式）**；
+- 字数统计按**可见文本**算（链接地址那种尾巴不算字）；
+- 实现：`lib/markdown.js`（扫描器，Node 侧共用一份）+ `media/markdown-view.js`（翻译成 Monaco 装饰）+ `media/markdown.css`（样式）。
+
+> 隐藏标记用的是 `display:none`。Monaco 的光标位置是量 DOM 得到的，所以隐藏之后
+> 光标 / 选区依然落在正确的地方。
+
+### 6. Ctrl + 滚轮缩放
 
 `Ctrl`（macOS 是 `⌘`）+ 鼠标滚轮缩放文字大小，和 VS Code 一样。
 
@@ -137,7 +161,7 @@ code --install-extension moge-editor-0.2.0.vsix
   缩放时会同步改 VS Code 自己的 `editor.fontSize`，旁边的原生编辑器也跟着变；
 - 不想跟就关掉（默认关），墨阁的缩放只影响自己。
 
-### 6. 命令
+### 7. 命令
 
 命令面板（`Ctrl+Shift+P`）里搜「墨阁」：
 
@@ -171,6 +195,7 @@ code --install-extension moge-editor-0.2.0.vsix
 | `moge.fontSize` | `16` | 字号（px） |
 | `moge.lineHeight` | `1.85` | 行高倍数 |
 | `moge.indentChars` | `2` | 段首缩进（**按汉字算**）：光标在段落最前面按 Tab 插入这么多个汉字宽的缩进 |
+| `moge.markdown` | `true` | Markdown 实时渲染（隐藏语法标记，像 Typora 那样） |
 | `moge.dailyGoal` | `0` | 每日目标字数（0 = 不设）；状态栏与面板会显示今日进度 |
 | `moge.typewriter` | `false` | 打字机模式 |
 | `moge.theme.mode` | `vscode` | 明暗模式：`vscode` 跟随 VS Code / `dark` 强制暗黑 / `light` 强制亮色 |
@@ -282,10 +307,14 @@ connect-src <cspSource> blob:;
 moge-editor/
 ├── package.json            扩展清单（customEditors / 命令 / moge.* 设置）
 ├── extension.js            主进程：文档 ⇄ webview 双向同步、命令、状态栏字数
-├── lib/count-words.js      统一字数算法
+├── lib/
+│   ├── count-words.js      统一字数算法
+│   └── markdown.js         Markdown 扫描器（与 webview 共用一份）
 ├── media/
 │   ├── moge-editor.js      webview 侧：加载 Monaco、拼写作向选项、打字机、主题、居中正文列
-│   ├── moge-editor.css     webview 样式（正文列 / 拖拽把手 / 设置按钮）
+│   ├── moge-editor.css     webview 样式（正文列 / 拖拽把手 / 设置面板）
+│   ├── markdown-view.js    把扫描结果翻译成 Monaco 装饰
+│   ├── markdown.css        Markdown 渲染样式
 │   ├── count-words.js      同一份字数算法（webview 侧统计用）
 │   └── monaco/             从 monaco-editor-core 打补丁构建的 Monaco（构建产物，不进 git）
 ├── scripts/
@@ -296,8 +325,9 @@ moge-editor/
 │   └── run-electron-check.js 用 Electron 跑真浏览器检查
 └── test/
     ├── verify.js           离线自检（桩 vscode API）
+    ├── markdown-test.js    扫描器单测（纯 Node）
     ├── harness.js          模拟 webview 的测试页
-    └── electron-check.cjs  真浏览器检查（量 DOM：拉伸、缩进、设置是否生效）
+    └── electron-check.cjs  真浏览器检查（量 DOM：拉伸、缩进、设置是否生效、markdown 渲染）
 ```
 
 ## 已知限制
