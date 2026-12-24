@@ -16,7 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow } = require('electron');
-const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET } = require('./harness.js');
+const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ } = require('./harness.js');
 
 /** #rrggbb -> rgb(r, g, b) */
 function hexToRgb(hex) {
@@ -140,6 +140,15 @@ app.whenReady().then(async () => {
       );
       await new Promise((r) => setTimeout(r, 300));
 
+      /* 收起态的按钮：要有一个看得见的边框 */
+      const btnClosed = await win.webContents.executeJavaScript(
+        "(function(){var b=document.querySelector('.moge-toolbar-btn'); if(!b) return null;" +
+        " var s=getComputedStyle(b); return {bw:s.borderTopWidth, bc:s.borderTopColor, radius:s.borderTopLeftRadius};})()"
+      );
+      if (!btnClosed || btnClosed.bw === '0px' || /rgba\(0, 0, 0, 0\)/.test(btnClosed.bc)) {
+        fail('收起态设置按钮没有边框: ' + JSON.stringify(btnClosed));
+      }
+
       /* 右上角的小面板：圆角矩形、可展开、有常用开关和字数 */
       const panel = await win.webContents.executeJavaScript(PROBE_PANEL);
       if (!panel) fail('右上角没有小面板');
@@ -209,6 +218,39 @@ app.whenReady().then(async () => {
         if (size < 16) fail('标题字号没放大：' + md.h1Size);
       }
 
+      /* Typora 式编辑：光标进入的块要露出 markdown 源码（可编辑），移开又藏回去 */
+      /* 隐藏窗口里 Monaco 的视图更新是懒的（deco 立即换，DOM 要等约 0.8s）——改成轮询 */
+      const waitRevealRead = async (pred) => {
+        let r = null;
+        for (let i = 0; i < 40; i++) {
+          r = await win.webContents.executeJavaScript(PROBE_REVEAL_READ);
+          if (pred(r)) return r;
+          await new Promise((s) => setTimeout(s, 100));
+        }
+        return r;
+      };
+
+      await win.webContents.executeJavaScript(PROBE_REVEAL_IN);
+      const revealIn = await waitRevealRead((r) => r && r.hasRawBold);
+      if (!revealIn.hasRawBold) {
+        fail('光标进入段落块后没有露出 **加粗** 源码: ' + JSON.stringify(revealIn));
+      }
+
+      await win.webContents.executeJavaScript(PROBE_REVEAL_OUT);
+      const revealOut = await waitRevealRead((r) => r && !r.hasRawBold);
+      if (revealOut.hasRawBold) {
+        fail('光标移开后没有把 **加粗** 藏回去: ' + JSON.stringify(revealOut));
+      }
+
+      await win.webContents.executeJavaScript(PROBE_REVEAL_HEAD);
+      const revealHead = await waitRevealRead((r) => r && r.hasRawHash);
+      if (!revealHead.hasRawHash) {
+        fail('光标进入标题行后没有露出 # 源码: ' + JSON.stringify(revealHead));
+      }
+
+      await win.webContents.executeJavaScript(PROBE_REVEAL_OUT);
+      await waitRevealRead((r) => r && !r.hasRawBold && !r.hasRawHash);
+
       /* 主题颜色必须是 hex：Monaco 解析不了 transparent / rgba()，会回退成刺眼的红 */
       if (m.currentLineBg && /rgb\(255,\s*0,\s*0\)/.test(m.currentLineBg)) {
         fail('当前行高亮变成了红色（主题颜色不是 hex）：' + m.currentLineBg);
@@ -267,9 +309,8 @@ app.whenReady().then(async () => {
         "(function(){var p=document.querySelector('.moge-panel'); var b=document.querySelector('.moge-toolbar-btn');" +
         " if(p && b && !p.classList.contains('moge-panel-open')) b.click();})()"
       );
-      await new Promise((r) => setTimeout(r, 300));
-
-      const panelVisual = await win.webContents.executeJavaScript(
+      /* 隐藏窗口里 CSS transition 很慢：轮询到 opacity=1（完全展开）再量 */
+      const panelVisualExpr =
         "(function(){var p=document.querySelector('.moge-panel'); var b=document.querySelector('.moge-toolbar-btn');" +
         " var h=document.querySelector('.moge-panel-head'); if(!p||!b||!h) return null;" +
         " var pr=p.getBoundingClientRect(), br=b.getBoundingClientRect(), ps=getComputedStyle(p), bs=getComputedStyle(b);" +
@@ -277,8 +318,13 @@ app.whenReady().then(async () => {
         " panel:{top:pr.top,right:pr.right,width:pr.width,visibility:ps.visibility,opacity:ps.opacity,background:ps.backgroundColor}," +
         " button:{top:br.top,right:br.right,width:br.width,height:br.height,background:bs.backgroundColor," +
         "   boxShadow:bs.boxShadow,borderTopColor:bs.borderTopColor,borderTopRightRadius:bs.borderTopRightRadius}," +
-        " headHeight:h.getBoundingClientRect().height};})()"
-      );
+        " headHeight:h.getBoundingClientRect().height};})()";
+      let panelVisual = null;
+      for (let i = 0; i < 50; i++) {
+        panelVisual = await win.webContents.executeJavaScript(panelVisualExpr);
+        if (panelVisual && panelVisual.open && panelVisual.panel.opacity === '1') break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
       console.log('\n=== 面板视觉几何 ===');
       console.log(JSON.stringify(panelVisual, null, 2));
       if (!panelVisual || !panelVisual.open || !panelVisual.toolbarOpen) fail('截图前面板没有完整展开');
@@ -287,8 +333,8 @@ app.whenReady().then(async () => {
             Math.abs(panelVisual.panel.right - panelVisual.button.right) > 1) {
           fail('按钮与面板右上角没有对齐: ' + JSON.stringify(panelVisual));
         }
-        if (panelVisual.button.width < 44 || panelVisual.button.height < 40) {
-          fail('展开态按钮尺寸不足 44×40: ' + JSON.stringify(panelVisual.button));
+        if (panelVisual.button.width < 38 || panelVisual.button.height < 34) {
+          fail('展开态按钮尺寸不足 38×34: ' + JSON.stringify(panelVisual.button));
         }
         if (Math.abs(panelVisual.headHeight - panelVisual.button.height) > 1) {
           fail('按钮底边与面板头部没有对齐: ' + JSON.stringify(panelVisual));
@@ -300,14 +346,26 @@ app.whenReady().then(async () => {
         if (panelVisual.button.boxShadow !== 'none') {
           fail('展开态按钮还带着自己的描边: ' + JSON.stringify(panelVisual.button));
         }
+        if (!/rgba\(0, 0, 0, 0\)/.test(panelVisual.button.borderTopColor)) {
+          fail('展开态按钮还留着自己的边框: ' + JSON.stringify(panelVisual.button));
+        }
         if (panelVisual.button.borderTopRightRadius !== '12px') {
           fail('展开态按钮右上角圆角没和卡片对齐（应为 12px）: ' + JSON.stringify(panelVisual.button));
         }
       }
 
       if (shotPath) {
+        /* 隐藏窗口的合成帧有滞后（约 2 秒）：反复截，直到两帧一致再落盘 */
         fs.mkdirSync(path.dirname(shotPath), { recursive: true });
-        const img = await win.webContents.capturePage();
+        let img = null;
+        let prevLen = -1;
+        for (let i = 0; i < 24; i++) {
+          await new Promise((r) => setTimeout(r, 400));
+          img = await win.webContents.capturePage();
+          const len = img.toPNG().length;
+          if (len === prevLen) break;
+          prevLen = len;
+        }
         fs.writeFileSync(shotPath, img.toPNG());
         console.log('\n[info] 截图: ' + shotPath);
       }

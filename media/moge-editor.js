@@ -454,6 +454,9 @@ let spaceRatio = null;
 /* 最近一次 markdown 扫描结果（统计可见文本时用） */
 let markdownScan = null;
 
+/* 上一次 refreshMarkdown 时的光标行（光标没换行就不用重算） */
+let lastMarkdownCaretLine = -1;
+
 /* Ctrl + 滚轮的缩放倍率（1 = 100%），按文件记住 */
 let zoomFactor = 1;
 
@@ -581,9 +584,14 @@ function refreshMarkdown() {
     const text = model.getValue();
     const scan = api.scan(text);
     const lineHeight = editor.getOption(monaco.editor.EditorOption.lineHeight) || 24;
+    /* 光标偏移：光标所在的那个块要露出 markdown 源码（Typora 式编辑） */
+    const pos = editor.getPosition ? editor.getPosition() : null;
+    const caretOffset = pos && model.getOffsetAt ? model.getOffsetAt(pos) : -1;
+    lastMarkdownCaretLine = pos ? pos.lineNumber : -1;
     view.applyMarkdown(editor, model, scan, {
       fontSize: effectiveFontSize(),
       lineHeight,
+      caretOffset,
     });
     markdownScan = scan;
   } catch (e) {
@@ -714,7 +722,7 @@ function createToolbar(host) {
   btn.setAttribute('aria-expanded', 'false');
   /* 墨阁的字形：文字行 + 钢笔（和扩展图标同一个来源：public/favicon.svg） */
   btn.innerHTML = [
-    '<svg viewBox="9 10 47 33" width="28" height="20" fill="currentColor" aria-hidden="true">',
+    '<svg viewBox="9 10 47 33" width="24" height="17" fill="currentColor" aria-hidden="true">',
     '<rect x="11" y="17" width="27" height="4.6" rx="2.3" opacity=".95"/>',
     '<rect x="11" y="28" width="27" height="4.6" rx="2.3" opacity=".75"/>',
     '<rect x="11" y="39" width="16" height="4.6" rx="2.3" opacity=".55"/>',
@@ -1100,6 +1108,13 @@ function createEditor(text, eol) {
 
   editor.onDidChangeCursorSelection(() => {
     if (settings && settings.typewriter) centerCursor();
+    /* 光标换到别的块 -> 重新算 markdown 的「露出源码」范围 */
+    const p = editor.getPosition ? editor.getPosition() : null;
+    const line = p ? p.lineNumber : -1;
+    if (line !== lastMarkdownCaretLine) {
+      lastMarkdownCaretLine = line;
+      refreshMarkdown();
+    }
     pushStats();
   });
 

@@ -101,9 +101,9 @@ code --install-extension moge-editor-0.2.0.vsix
 正文列**右上角**（窗口的最右上角）有个「墨阁」图标（钢笔 + 文字行，取自 writer 仓库的
 `public/favicon.svg`，**只留字形、去掉深色底**），点一下它就**长大变成**设置面板：
 
-- 按钮 **44×40**（字形 28×20），比正文大一号，不显得违和；
-- 展开时按钮**就是卡片头部右上角的一份子**：没有自己的边框 / 底色 / 描边，
-  卡片的轮廓就是它的轮廓；高度 = 卡片头部高度（40px），右边 / 上边与卡片齐平，
+- 按钮 **38×34**（字形 24×17）；**收起态有一颗 1px 的圆角边框**（看得出是颗按钮）；
+- 展开时按钮**就是卡片头部右上角的一份子**：**自己的边框 / 底色 / 描边全部去掉**，
+  卡片的轮廓就是它的轮廓；高度 = 卡片头部高度（34px），右边 / 上边与卡片齐平，
   右上角圆角 = 卡片的 12px 圆角 —— 看上去是**一个形状**，不是两个东西；
 - 面板收起时缩成图标那么大（`scale(0.14)`，变换原点定在右上角 = 图标的位置），
   打开时从图标那儿「长大」成面板（`cubic-bezier` 带回弹）；
@@ -155,6 +155,12 @@ code --install-extension moge-editor-0.2.0.vsix
 - 开关：设置 `moge.markdown`，或命令 **墨阁：切换 Markdown 渲染（渲染模式 / 源码模式）**；
 - 字数统计按**可见文本**算（链接地址那种尾巴不算字）；
 - 实现：`lib/markdown.js`（扫描器，Node 侧共用一份）+ `media/markdown-view.js`（翻译成 Monaco 装饰）+ `media/markdown.css`（样式）。
+
+**Typora 式编辑**：光标进入哪个块，**那个块就露出 markdown 源码**（`# `、`**`、`> `、
+围栏、表格分隔行……全回来），可以直接改；光标移开，标记又藏回去变回渲染态。
+实现：`refreshMarkdown()` 把 `caretOffset`（`model.getOffsetAt(editor.getPosition())`）
+传进 `applyMarkdown`；光标所在块内的 `hide()` 全部跳过（`b.setReveal(true)`），
+`onDidChangeCursorSelection` 里光标换行就重算。
 
 > 隐藏标记用的是 `display:none`。Monaco 的光标位置是量 DOM 得到的，所以隐藏之后
 > 光标 / 选区依然落在正确的地方。

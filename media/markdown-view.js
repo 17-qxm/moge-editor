@@ -159,6 +159,12 @@
     return {
       decos: decos,
 
+      /* 光标正在「编辑」的块：true 时 hide() 不生效（显示 markdown 源码） */
+      reveal: false,
+      setReveal: function (v) {
+        this.reveal = !!v;
+      },
+
       /* 上样式 */
       style: function (start, end, className, base) {
         push(start, end, className, base);
@@ -166,6 +172,7 @@
 
       /* 隐藏一段 */
       hide: function (start, end, base) {
+        if (this.reveal) return;
         push(start, end, 'moge-md-hide', (base || 'moge-md') + '-hide');
       },
 
@@ -452,7 +459,10 @@
    * @param {object} editor     Monaco 编辑器（用来拿到容器节点）
    * @param {object} model      Monaco 模型（提供 deltaDecorations）
    * @param {object} scanResult scan(text) 的结果 { blocks, inlines }
-   * @param {object} options    { fontSize, lineHeight }
+   * @param {object} options    { fontSize, lineHeight, caretOffset }
+   *                            caretOffset 有值时做「Typora 式编辑」：光标所在的
+   *                            那个块不隐藏语法标记（正在编辑就显示 markdown 源码）；
+   *                            光标移开再藏回去，恢复渲染态。
    * @returns {number[]} 新的装饰 id 数组
    */
   function applyMarkdown(editor, model, scanResult, options) {
@@ -469,19 +479,40 @@
     /* 2. 块 + 行内 -> 装饰 */
     var ctx = createContext(model);
     var b = createBuilder(ctx);
+
+    /* 光标所在的块：这个块要「露出源码」（Typora 式编辑） */
+    var caret = isNum(options.caretOffset) ? options.caretOffset : -1;
+    var caretBlock = null;
+    if (caret >= 0) {
+      for (var k = 0; k < blocks.length; k++) {
+        var bk = blocks[k];
+        if (bk && isNum(bk.start) && isNum(bk.end) && caret >= bk.start && caret <= bk.end) {
+          caretBlock = bk;
+          break;
+        }
+      }
+    }
+
     for (var i = 0; i < blocks.length; i++) {
+      b.setReveal(!!caretBlock && caretBlock === blocks[i]);
       try {
         applyBlock(b, ctx, blocks[i]);
       } catch (_) {
         /* 一块出问题不影响其它块 */
       }
+      b.setReveal(false);
     }
     for (var j = 0; j < inlines.length; j++) {
+      var il = inlines[j];
+      b.setReveal(
+        !!(caretBlock && il && il.markerStart >= caretBlock.start && il.markerEnd <= caretBlock.end)
+      );
       try {
         applyInline(b, ctx, inlines[j]);
       } catch (_) {
         /* 同上 */
       }
+      b.setReveal(false);
     }
 
     /* 3. 换掉上一批装饰 */

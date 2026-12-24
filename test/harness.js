@@ -362,6 +362,42 @@ const PROBE_MARKDOWN = `(() => {
   };
 })()`;
 
+/** Typora 式编辑：把光标放进段落里 → 这一块应该露出 markdown 源码（不再全部隐藏） */
+const PROBE_REVEAL_IN = `(() => {
+  const ed = window.__mogeEditor;
+  if (!ed) return null;
+  ed.setPosition({ lineNumber: 3, column: 4 });
+  return true;
+})()`;
+
+/** 把光标移到空行 → 这块不再是「正在编辑的块」，标记重新藏起来 */
+const PROBE_REVEAL_OUT = `(() => {
+  const ed = window.__mogeEditor;
+  if (!ed) return null;
+  ed.setPosition({ lineNumber: 2, column: 1 });
+  return true;
+})()`;
+
+/** 把光标移到标题行 → 标题的 '#' 应该露出来 */
+const PROBE_REVEAL_HEAD = `(() => {
+  const ed = window.__mogeEditor;
+  if (!ed) return null;
+  ed.setPosition({ lineNumber: 1, column: 3 });
+  return true;
+})()`;
+
+/** 读当前可见文本：.moge-md-hide 是 display:none，innerText 里就没有它们 */
+const PROBE_REVEAL_READ = `(() => {
+  const v = document.querySelector('.monaco-editor .view-lines');
+  const txt = v ? v.innerText : '';
+  return {
+    hasRawBold: txt.indexOf('**加粗**') >= 0,
+    hasRawHash: txt.indexOf('#') >= 0,
+    hiddenCount: document.querySelectorAll('.monaco-editor .moge-md-hide').length,
+    sample: txt.slice(0, 90),
+  };
+})()`;
+
 module.exports = {
   SAMPLE,
   SETTINGS,
@@ -377,4 +413,8 @@ module.exports = {
   PROBE_PANEL_POS,
   PROBE_MARKDOWN,
   PROBE_MARKDOWN_SET,
+  PROBE_REVEAL_IN,
+  PROBE_REVEAL_OUT,
+  PROBE_REVEAL_HEAD,
+  PROBE_REVEAL_READ,
 };
