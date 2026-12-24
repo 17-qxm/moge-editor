@@ -714,7 +714,7 @@ function createToolbar(host) {
   btn.setAttribute('aria-expanded', 'false');
   /* 墨阁的字形：文字行 + 钢笔（和扩展图标同一个来源：public/favicon.svg） */
   btn.innerHTML = [
-    '<svg viewBox="9 10 47 33" width="17" height="12" fill="currentColor" aria-hidden="true">',
+    '<svg viewBox="9 10 47 33" width="21" height="15" fill="currentColor" aria-hidden="true">',
     '<rect x="11" y="17" width="27" height="4.6" rx="2.3" opacity=".95"/>',
     '<rect x="11" y="28" width="27" height="4.6" rx="2.3" opacity=".75"/>',
     '<rect x="11" y="39" width="16" height="4.6" rx="2.3" opacity=".55"/>',

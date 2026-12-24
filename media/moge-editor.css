@@ -60,44 +60,63 @@ body {
   user-select: none !important;
 }
 
-/* 右上角的工具条：按钮 + 可展开的小面板（挂在窗口上，展开到正文列右边的空档里） */
+/*
+ * 右上角的工具条只是个定位锚点（本身零尺寸）：
+ * 按钮和面板都挂在它的右上角，两者的右边 / 上边完全对齐。
+ */
 .moge-toolbar {
   position: absolute;
-  top: 6px;
-  right: 14px;
+  top: 4px;
+  right: 12px;
+  width: 0;
+  height: 0;
   z-index: 20;
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
 }
 
 .moge-toolbar-btn {
-  position: relative;
-  z-index: 2; /* 压在面板之上：展开时它就是面板右上角那颗「收回去」的按钮 */
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 2; /* 压在面板之上：展开时它就是面板右上角那一块 */
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 26px;
+  width: 36px;
+  height: 32px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   /* 跟着 VS Code 主题走：浅色主题里是近黑，深色主题里是浅灰 */
   color: var(--vscode-icon-foreground, #333333);
   opacity: 0.72;
   cursor: pointer;
-  transition: opacity 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+  transition: opacity 0.12s ease, background 0.12s ease, border-color 0.12s ease,
+    border-radius 0.16s ease;
+}
+
+/* 面板展开时：按钮变成卡片右上角的一块，和卡片共用一条边 */
+.moge-toolbar-open .moge-toolbar-btn {
+  top: -1px;
+  right: -1px;
+  opacity: 1;
+  border-color: transparent;
+  border-radius: 11px 0 0 0;
+  background: var(--vscode-editorWidget-background, #ffffff);
 }
 
 .moge-toolbar:hover .moge-toolbar-btn,
 .moge-toolbar-btn:hover,
-.moge-toolbar-btn:focus-visible,
-.moge-toolbar-btn-active {
+.moge-toolbar-btn:focus-visible {
   opacity: 1;
   background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.18));
   border-color: var(--vscode-toolbar-hoverBorder, transparent);
   outline: none;
+}
+
+/* 展开时按钮已经是卡片的一部分了，悬停只做轻微提亮 */
+.moge-toolbar-open .moge-toolbar-btn:hover {
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.12));
 }
 
 .moge-toolbar-btn:focus-visible {
@@ -127,7 +146,7 @@ body {
   font-size: 12px;
   color: var(--vscode-foreground, #1f1f1f);
   opacity: 0;
-  transform: scale(0.12);
+  transform: scale(0.14);
   transform-origin: top right;
   pointer-events: none;
   visibility: hidden;
@@ -155,8 +174,8 @@ body {
   align-items: baseline;
   gap: 6px;
   flex: none;
-  /* 右侧给那颗「收回去」的图标留位置 */
-  padding: 9px 36px 8px 13px;
+  /* 右侧给那块「变成卡片一部分」的按钮留位置 */
+  padding: 10px 48px 9px 14px;
   border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.28));
   background: var(--vscode-editorWidget-background, #ffffff);
 }
