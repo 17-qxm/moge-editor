@@ -153,6 +153,10 @@ app.whenReady().then(async () => {
         if (panel.iconFaded !== null && Number(panel.iconFaded) > 0.2) {
           fail('面板展开后图标没有淡出：opacity=' + panel.iconFaded);
         }
+        /* 开关要胶囊形 */
+        if (!panel.switchCount) fail('面板里没有胶囊开关');
+        const radius = parseFloat(panel.switchRadius) || 0;
+        if (radius < 8) fail('开关不是胶囊形（圆角太小）：' + panel.switchRadius);
       }
 
       /* Tab 在段落最前面 → 插入「2 个汉字」宽的缩进（4 个空格，因为空格 = 0.5 汉字） */

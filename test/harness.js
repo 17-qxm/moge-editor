@@ -253,6 +253,11 @@ const PROBE_PANEL = `(() => {
     stats: panel.querySelectorAll('[data-stat]').length,
     iconFaded: btn ? getComputedStyle(btn).opacity : null,
     toolbarOpen: document.querySelector('.moge-toolbar').classList.contains('moge-toolbar-open'),
+    switchCount: panel.querySelectorAll('.moge-switch').length,
+    switchRadius: (() => {
+      const sw = panel.querySelector('.moge-switch');
+      return sw ? getComputedStyle(sw).borderRadius : null;
+    })(),
   };
   btn.click(); /* 收回去 */
   panel.style.transition = '';

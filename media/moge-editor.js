@@ -616,28 +616,46 @@ function buildPanel() {
   const body = document.createElement('div');
   body.className = 'moge-panel-body';
 
-  /* 开关类 */
+  /* 分组小标题 */
+  const section = (title) => {
+    const h = document.createElement('div');
+    h.className = 'moge-panel-section';
+    h.textContent = title;
+    body.appendChild(h);
+  };
+
+  /* 开关类：胶囊开关（不是方框） */
   const rowToggle = (label, key) => {
-    const row = document.createElement('label');
+    const row = document.createElement('div');
     row.className = 'moge-row';
     const span = document.createElement('span');
+    span.className = 'moge-row-label';
     span.textContent = label;
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.dataset.key = key;
-    input.addEventListener('change', () => panelSet(key, input.checked));
+    const sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = 'moge-switch';
+    sw.dataset.key = key;
+    sw.setAttribute('role', 'switch');
+    sw.setAttribute('aria-checked', 'false');
+    sw.setAttribute('aria-label', label);
+    const knob = document.createElement('span');
+    sw.appendChild(knob);
+    sw.addEventListener('click', () => {
+      const on = sw.getAttribute('aria-checked') === 'true';
+      sw.setAttribute('aria-checked', on ? 'false' : 'true');
+      panelSet(key, !on);
+    });
     row.appendChild(span);
-    row.appendChild(input);
+    row.appendChild(sw);
     return row;
   };
-  body.appendChild(rowToggle('满行两端对齐', 'justify'));
-  body.appendChild(rowToggle('打字机模式', 'typewriter'));
 
   /* 下拉类 */
   const rowSelect = (label, key, options) => {
-    const row = document.createElement('label');
+    const row = document.createElement('div');
     row.className = 'moge-row';
     const span = document.createElement('span');
+    span.className = 'moge-row-label';
     span.textContent = label;
     const select = document.createElement('select');
     select.dataset.key = key;
@@ -652,6 +670,10 @@ function buildPanel() {
     row.appendChild(select);
     return row;
   };
+
+  section('编辑');
+  body.appendChild(rowToggle('满行两端对齐', 'justify'));
+  body.appendChild(rowToggle('打字机模式', 'typewriter'));
   body.appendChild(
     rowSelect('段首缩进', 'indentChars', [
       ['0', '无'],
@@ -659,6 +681,8 @@ function buildPanel() {
       ['4', '4 个汉字'],
     ])
   );
+
+  section('外观');
   body.appendChild(
     rowSelect('明暗', 'themeMode', [
       ['vscode', '跟随 VS Code'],
@@ -678,7 +702,9 @@ function buildPanel() {
   /* 字号步进 */
   const rowFont = document.createElement('div');
   rowFont.className = 'moge-row';
-  rowFont.innerHTML = '<span>字号</span>';
+  const fontLabel = document.createElement('span');
+  fontLabel.className = 'moge-row-label';
+  fontLabel.textContent = '字号';
   const stepper = document.createElement('span');
   stepper.className = 'moge-stepper';
   const down = document.createElement('button');
@@ -698,19 +724,31 @@ function buildPanel() {
   stepper.appendChild(value);
   stepper.appendChild(zoomTag);
   stepper.appendChild(up);
+  rowFont.appendChild(fontLabel);
   rowFont.appendChild(stepper);
   body.appendChild(rowFont);
 
+  body.appendChild(
+    rowSelect('空格宽度', 'spaceWidth', [
+      ['half', '0.5 汉字'],
+      ['latin', '跟随字体'],
+    ])
+  );
+
+  section('统计');
   /* 每日目标 */
-  const rowGoal = document.createElement('label');
+  const rowGoal = document.createElement('div');
   rowGoal.className = 'moge-row';
-  rowGoal.innerHTML = '<span>每日目标</span>';
+  const goalLabel = document.createElement('span');
+  goalLabel.className = 'moge-row-label';
+  goalLabel.textContent = '每日目标';
   const goal = document.createElement('input');
   goal.type = 'number';
   goal.min = '0';
   goal.step = '100';
   goal.dataset.key = 'dailyGoal';
   goal.addEventListener('change', () => panelSet('dailyGoal', Math.max(0, Number(goal.value) || 0)));
+  rowGoal.appendChild(goalLabel);
   rowGoal.appendChild(goal);
   body.appendChild(rowGoal);
 
@@ -750,8 +788,10 @@ function syncPanel() {
     const key = el.dataset.key;
     let v = settings[key];
     if (key === 'indentChars' || key === 'fontSize' || key === 'dailyGoal') v = Number(v) || 0;
-    if (el.type === 'checkbox') el.checked = !!v;
-    else if (el.tagName === 'SELECT' || el.tagName === 'INPUT') {
+    if (el.classList.contains('moge-switch')) {
+      /* 胶囊开关 */
+      el.setAttribute('aria-checked', v ? 'true' : 'false');
+    } else if (el.tagName === 'SELECT' || el.tagName === 'INPUT') {
       if (String(el.value) !== String(v)) el.value = String(v);
     } else el.textContent = String(v);
   }
