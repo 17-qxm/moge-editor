@@ -632,6 +632,16 @@ function registerCommands() {
     );
   });
 
+  cmd('moge.openWithMoge', async () => {
+    /* 用墨阁编辑器打开当前文件（编辑器标题栏右上角那颗按钮） */
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
+      vscode.window.showInformationMessage('墨阁：当前没有打开的文本文件。');
+      return;
+    }
+    await vscode.commands.executeCommand('vscode.openWith', editor.document.uri, VIEW_TYPE);
+  });
+
   cmd('moge.toggleMarkdown', async () => {
     const cur = readSettings().markdown !== false;
     await updateSetting('markdown', !cur);

@@ -86,8 +86,23 @@
         "command": "moge.toggleMarkdown",
         "title": "切换 Markdown 渲染（渲染模式 / 源码模式）",
         "category": "墨阁"
+      },
+      {
+        "command": "moge.openWithMoge",
+        "title": "用墨阁编辑器打开",
+        "category": "墨阁",
+        "icon": "$(edit)"
       }
     ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "moge.openWithMoge",
+          "group": "navigation",
+          "when": "resourceExtname == .md || resourceExtname == .txt"
+        }
+      ]
+    },
     "keybindings": [
       {
         "command": "moge.toggleJustify",

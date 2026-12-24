@@ -330,11 +330,24 @@
       case 'rule':
         b.style(start, end, 'moge-md-rule', 'moge-md-rule');
         break;
-      case 'table':
+      case 'table': {
         b.style(start, end, 'moge-md-table', 'moge-md-table');
         /* 表格的分隔行（| --- | --- |）是标记，要藏起来 */
         b.hideBlockMarker(block.marker, 'moge-md-table');
+        /* 表头：第一行加粗 + 一条下边框，看起来才像表 */
+        var headEnd = ctx.lineEnd(start);
+        if (headEnd > start) {
+          b.style(start, headEnd, 'moge-md-table-head', 'moge-md-table-head');
+        }
+        /* 竖线：调暗一点，别抢正文 */
+        var seg = ctx.text.slice(start, end);
+        var from = start;
+        for (var ci = seg.indexOf('|'); ci >= 0; ci = seg.indexOf('|', ci + 1)) {
+          var pipeAt = from + ci;
+          b.style(pipeAt, pipeAt + 1, 'moge-md-table-sep', 'moge-md-table-sep');
+        }
         break;
+      }
       default:
         /* paragraph 不加装饰 */
         break;

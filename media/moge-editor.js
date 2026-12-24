@@ -216,34 +216,128 @@ function resolveMode() {
   return themeKind === 'light' ? 'light' : 'dark';
 }
 
-/** 拼出最终的颜色表：预设 + 用户单项覆盖 */
-function buildThemeColors() {
-  const mode = resolveMode();
-  const paletteName = (settings && settings.themePalette) || 'moge';
-  const palette = PALETTES[paletteName] || PALETTES.moge;
-  const base = palette[mode] || palette.dark;
-  const colors = {};
-  for (const key of Object.keys(COLOR_IDS)) {
-    if (base[key]) colors[COLOR_IDS[key]] = base[key];
+/**
+ * Monaco 的主题颜色**只认 hex**（#rgb / #rrggbb / #rrggbbaa）。
+ * 喂给它 transparent 或 rgba()，它会解析失败并回退成刺眼的红 —— 所以这里统一转成 hex。
+ */
+function toHexColor(value, fallback) {
+  const s = String(value == null ? '' : value).trim();
+  if (!s) return fallback;
+  let m = /^#([0-9a-f]{3})$/i.exec(s);
+  if (m) {
+    const h = m[1];
+    return ('#' + h[0] + h[0] + h[1] + h[1] + h[2] + h[2]).toLowerCase();
   }
-  /* 用户覆盖（空字符串 = 不用预设） */
+  m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(s);
+  if (m) return ('#' + m[1] + (m[2] || '')).toLowerCase();
+  m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/i.exec(s);
+  if (m) {
+    const hex = (n) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0');
+    const alpha =
+      m[4] === undefined ? 'ff' : hex(Math.round(parseFloat(m[4]) * 255));
+    return ('#' + hex(+m[1]) + hex(+m[2]) + hex(+m[3]) + alpha).toLowerCase();
+  }
+  return fallback;
+}
+
+/**
+ * 「跟随 VS Code」时，直接读 VS Code 注入的 CSS 变量取配色。
+ *
+ * VS Code 不给扩展 API 读主题颜色，但 webview 里那些 --vscode-* 变量是活的 ——
+ * 换主题它们就变，拿到它们就能让编辑器跟整个 VS Code **一模一样**，
+ * 而不是只跟着明暗走（Monaco 自带的 vs / vs-dark 和 VS Code 的主题并不一样）。
+ */
+function vscodeThemeColors() {
+  const cs = getComputedStyle(document.documentElement);
+  const raw = (name) => cs.getPropertyValue(name);
+  const bg = toHexColor(raw('--vscode-editor-background'), '#ffffff');
+  const fg = toHexColor(raw('--vscode-editor-foreground'), '#1f1f1f');
+  return {
+    bg,
+    fg,
+    cursor: toHexColor(raw('--vscode-editorCursor-foreground'), fg),
+    selection: toHexColor(raw('--vscode-editor-selectionBackground'), '#264f78'),
+    /* 没有就退回背景色（不能用 transparent：Monaco 解析不了） */
+    inactiveSelection: toHexColor(raw('--vscode-editor-inactiveSelectionBackground'), bg),
+    lineHighlight: toHexColor(raw('--vscode-editor-lineHighlightBackground'), bg),
+    gutter: toHexColor(raw('--vscode-editorLineNumber-foreground'), '#888888'),
+    gutterBg: toHexColor(raw('--vscode-editorGutter-background'), bg),
+    whitespace: toHexColor(raw('--vscode-editorWhitespace-foreground'), '#bbbbbb'),
+    widgetBg: toHexColor(raw('--vscode-editorWidget-background'), bg),
+    widgetBorder: toHexColor(raw('--vscode-editorWidget-border'), '#cccccc'),
+  };
+}
+
+/** 背景是深色还是浅色（决定用 vs 还是 vs-dark 打底） */
+function isDarkColor(c) {
+  const s = String(c || '').trim();
+  const m = /^#?([0-9a-f]{6})$/i.exec(s);
+  if (m) {
+    const n = parseInt(m[1], 16);
+    const r = (n >> 16) & 255;
+    const g = (n >> 8) & 255;
+    const b = n & 255;
+    return (r * 299 + g * 587 + b * 114) / 1000 < 128;
+  }
+  const m3 = /^#?([0-9a-f]{3})$/i.exec(s);
+  if (m3) {
+    const hex = m3[1];
+    const r = parseInt(hex[0] + hex[0], 16);
+    const g = parseInt(hex[1] + hex[1], 16);
+    const b = parseInt(hex[2] + hex[2], 16);
+    return (r * 299 + g * 587 + b * 114) / 1000 < 128;
+  }
+  /* rgba 等写法：白色系（0,0,0 起步）当作浅色 */
+  const mr = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(s);
+  if (mr) {
+    const r = +mr[1];
+    const g = +mr[2];
+    const b = +mr[3];
+    return (r * 299 + g * 587 + b * 114) / 1000 < 128;
+  }
+  return false;
+}
+
+/** 应用主题（设置变化 / VS Code 换主题都会重算一次） */
+function applyTheme() {
+  if (!editor) return;
+  const mode = (settings && settings.themeMode) || 'vscode';
+  const paletteName = (settings && settings.themePalette) || 'moge';
+  let base;
+  let colors;
+
+  if (mode === 'vscode') {
+    /* 跟随 VS Code：直接用它的配色 */
+    const vc = vscodeThemeColors();
+    base = isDarkColor(vc.bg) ? 'vs-dark' : 'vs';
+    colors = vc;
+  } else {
+    /* 固定明暗 + 配色预设 */
+    const dark = mode === 'dark';
+    base = dark ? 'vs-dark' : 'vs';
+    const palette = PALETTES[paletteName] || PALETTES.moge;
+    colors = Object.assign({}, palette[dark ? 'dark' : 'light'] || palette.dark);
+  }
+
+  /* 颜色 id 映射 */
+  const map = {};
+  for (const key of Object.keys(COLOR_IDS)) {
+    if (colors[key]) map[COLOR_IDS[key]] = colors[key];
+  }
+  /* 用户单项覆盖（也要转成 hex，Monaco 不认别的写法） */
   const custom = (settings && settings.themeColors) || {};
   for (const key of Object.keys(custom)) {
     const value = String(custom[key] || '').trim();
-    if (value && COLOR_IDS[key]) colors[COLOR_IDS[key]] = value;
+    if (value && COLOR_IDS[key]) {
+      map[COLOR_IDS[key]] = toHexColor(value, map[COLOR_IDS[key]] || '#000000');
+    }
   }
-  return colors;
-}
 
-/** 应用主题（每次设置变化都重算一次） */
-function applyTheme() {
-  if (!editor) return;
-  const colors = buildThemeColors();
   monaco.editor.defineTheme('moge-user', {
-    base: resolveMode() === 'dark' ? 'vs-dark' : 'vs',
+    base,
     inherit: true,
     rules: [],
-    colors,
+    colors: map,
   });
   monaco.editor.setTheme('moge-user');
 }

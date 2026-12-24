@@ -1,4 +1,4 @@
-﻿/* Markdown 渲染样式 —— 作用于 Monaco 渲染出的 span（inlineClassName）
+/* Markdown 渲染样式 —— 作用于 Monaco 渲染出的 span（inlineClassName）
    注意：只有 .moge-md-hide 允许 display: none */
 
 /* 需要隐藏的语法标记 */
@@ -114,6 +114,18 @@
   font-family: var(--vscode-editor-font-family, Consolas, 'Courier New', monospace);
   border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
   padding-bottom: 0.2em;
+}
+
+/* 表头：加粗 + 一条下边框 */
+.monaco-editor .moge-md-table-head {
+  font-weight: 700;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+}
+
+/* 表格里的竖线：调暗，别抢正文 */
+.monaco-editor .moge-md-table-sep {
+  color: var(--vscode-descriptionForeground, rgba(128, 128, 128, 0.75));
+  opacity: 0.55;
 }
 
 /* 链接 */

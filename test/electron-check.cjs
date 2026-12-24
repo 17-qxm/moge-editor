@@ -209,6 +209,11 @@ app.whenReady().then(async () => {
         if (size < 16) fail('标题字号没放大：' + md.h1Size);
       }
 
+      /* 主题颜色必须是 hex：Monaco 解析不了 transparent / rgba()，会回退成刺眼的红 */
+      if (m.currentLineBg && /rgb\(255,\s*0,\s*0\)/.test(m.currentLineBg)) {
+        fail('当前行高亮变成了红色（主题颜色不是 hex）：' + m.currentLineBg);
+      }
+
       /* 居中正文列 + 可拖拽边缘 */
       const drag = await win.webContents.executeJavaScript(PROBE_DRAG);
       if (!drag) fail('没有找到正文列的拖拽把手');

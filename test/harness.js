@@ -161,6 +161,11 @@ const MEASURE = `(() => {
     /* getOption 只认选项对象 / 数字 id，配置项要问 getRawOptions */
     justifyOption: window.__mogeEditor ? window.__mogeEditor.getRawOptions().justifyWrappedLines : null,
     settingsButton: !!document.querySelector('.moge-toolbar-btn'),
+    /* 当前行高亮的底色（Monaco 解析不了非 hex 的颜色时会回退成刺眼的红） */
+    currentLineBg: (() => {
+      const el = document.querySelector('.current-line');
+      return el ? getComputedStyle(el).backgroundColor : null;
+    })(),
     /* 段首缩进（注入文本那套）应该已经没了 */
     fakeIndentDecorations: document.querySelectorAll('.moge-paragraph-indent').length,
     /* 原生缩进设置 */
