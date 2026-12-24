@@ -714,7 +714,7 @@ function createToolbar(host) {
   btn.setAttribute('aria-expanded', 'false');
   /* 墨阁的字形：文字行 + 钢笔（和扩展图标同一个来源：public/favicon.svg） */
   btn.innerHTML = [
-    '<svg viewBox="9 10 47 33" width="21" height="15" fill="currentColor" aria-hidden="true">',
+    '<svg viewBox="9 10 47 33" width="28" height="20" fill="currentColor" aria-hidden="true">',
     '<rect x="11" y="17" width="27" height="4.6" rx="2.3" opacity=".95"/>',
     '<rect x="11" y="28" width="27" height="4.6" rx="2.3" opacity=".75"/>',
     '<rect x="11" y="39" width="16" height="4.6" rx="2.3" opacity=".55"/>',
@@ -726,7 +726,7 @@ function createToolbar(host) {
   btn.addEventListener('mousedown', (e) => e.preventDefault());
   btn.addEventListener('click', () => {
     const open = panel.classList.toggle('moge-panel-open');
-    /* 面板展开时图标淡出 —— 它已经「长大变成」面板了 */
+    /* 面板展开时按钮留在卡片右上角，点它收回 */
     bar.classList.toggle('moge-toolbar-open', open);
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   });

@@ -262,11 +262,48 @@ app.whenReady().then(async () => {
         );
       }
 
-      /* 截图前把右上角的小面板展开，方便肉眼确认 */
+      /* 截图前通过真实按钮展开：panel 与 toolbar 的展开态必须保持同步。 */
       await win.webContents.executeJavaScript(
-        "(function(){var p=document.querySelector('.moge-panel'); if(p) p.classList.add('moge-panel-open');})()"
+        "(function(){var p=document.querySelector('.moge-panel'); var b=document.querySelector('.moge-toolbar-btn');" +
+        " if(p && b && !p.classList.contains('moge-panel-open')) b.click();})()"
       );
       await new Promise((r) => setTimeout(r, 300));
+
+      const panelVisual = await win.webContents.executeJavaScript(
+        "(function(){var p=document.querySelector('.moge-panel'); var b=document.querySelector('.moge-toolbar-btn');" +
+        " var h=document.querySelector('.moge-panel-head'); if(!p||!b||!h) return null;" +
+        " var pr=p.getBoundingClientRect(), br=b.getBoundingClientRect(), ps=getComputedStyle(p), bs=getComputedStyle(b);" +
+        " return {open:p.classList.contains('moge-panel-open'), toolbarOpen:b.parentElement.classList.contains('moge-toolbar-open')," +
+        " panel:{top:pr.top,right:pr.right,width:pr.width,visibility:ps.visibility,opacity:ps.opacity,background:ps.backgroundColor}," +
+        " button:{top:br.top,right:br.right,width:br.width,height:br.height,background:bs.backgroundColor," +
+        "   boxShadow:bs.boxShadow,borderTopColor:bs.borderTopColor,borderTopRightRadius:bs.borderTopRightRadius}," +
+        " headHeight:h.getBoundingClientRect().height};})()"
+      );
+      console.log('\n=== 面板视觉几何 ===');
+      console.log(JSON.stringify(panelVisual, null, 2));
+      if (!panelVisual || !panelVisual.open || !panelVisual.toolbarOpen) fail('截图前面板没有完整展开');
+      else {
+        if (Math.abs(panelVisual.panel.top - panelVisual.button.top) > 1 ||
+            Math.abs(panelVisual.panel.right - panelVisual.button.right) > 1) {
+          fail('按钮与面板右上角没有对齐: ' + JSON.stringify(panelVisual));
+        }
+        if (panelVisual.button.width < 44 || panelVisual.button.height < 40) {
+          fail('展开态按钮尺寸不足 44×40: ' + JSON.stringify(panelVisual.button));
+        }
+        if (Math.abs(panelVisual.headHeight - panelVisual.button.height) > 1) {
+          fail('按钮底边与面板头部没有对齐: ' + JSON.stringify(panelVisual));
+        }
+        /* 展开态按钮必须是「卡片头部的一份子」：没有自己的底色 / 描边（否则又是两个方块） */
+        if (panelVisual.button.background !== 'rgba(0, 0, 0, 0)') {
+          fail('展开态按钮还带着自己的底色: ' + JSON.stringify(panelVisual.button));
+        }
+        if (panelVisual.button.boxShadow !== 'none') {
+          fail('展开态按钮还带着自己的描边: ' + JSON.stringify(panelVisual.button));
+        }
+        if (panelVisual.button.borderTopRightRadius !== '12px') {
+          fail('展开态按钮右上角圆角没和卡片对齐（应为 12px）: ' + JSON.stringify(panelVisual.button));
+        }
+      }
 
       if (shotPath) {
         fs.mkdirSync(path.dirname(shotPath), { recursive: true });

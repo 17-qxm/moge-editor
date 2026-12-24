@@ -30,7 +30,9 @@ try {
 }
 
 const args = [path.join(EXT, 'test', 'electron-check.cjs'), ...process.argv.slice(2)];
-const env = Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '' });
+const env = Object.assign({}, process.env);
+/* Electron 只看变量是否存在；空字符串也会让它进入 Node 模式。 */
+delete env.ELECTRON_RUN_AS_NODE;
 
 const result = spawnSync(electronBin, ['--no-sandbox', '--disable-gpu', ...args], {
   stdio: 'inherit',

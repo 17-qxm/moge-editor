@@ -81,8 +81,9 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 32px;
+  box-sizing: border-box;
+  width: 44px;
+  height: 40px;
   padding: 0;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -95,14 +96,20 @@ body {
     border-radius 0.16s ease;
 }
 
-/* 面板展开时：按钮变成卡片右上角的一块，和卡片共用一条边 */
+/*
+ * 面板展开时：按钮不再是「压在卡片上的另一个方块」—— 它就是卡片头部右上角的一份子。
+ *   · 没有自己的边框 / 底色 / 描边（卡片的轮廓就是它的轮廓，一条线）
+ *   · 高度 = 卡片头部的高度（40px），右边 / 上边和卡片齐平
+ *   · 只有右上角的圆角 = 卡片的圆角（12px）
+ */
 .moge-toolbar-open .moge-toolbar-btn {
-  top: -1px;
-  right: -1px;
+  top: 0;
+  right: 0;
   opacity: 1;
   border-color: transparent;
-  border-radius: 11px 0 0 0;
-  background: var(--vscode-editorWidget-background, #ffffff);
+  border-radius: 0 12px 0 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .moge-toolbar:hover .moge-toolbar-btn,
@@ -114,9 +121,13 @@ body {
   outline: none;
 }
 
-/* 展开时按钮已经是卡片的一部分了，悬停只做轻微提亮 */
-.moge-toolbar-open .moge-toolbar-btn:hover {
-  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.12));
+/* 展开时按钮属于卡片头部：悬停只提亮图标，不能变出底色（否则又会「裂开」） */
+.moge-toolbar-open:hover .moge-toolbar-btn,
+.moge-toolbar-open .moge-toolbar-btn:hover,
+.moge-toolbar-open .moge-toolbar-btn:focus-visible {
+  background: transparent;
+  border-color: transparent;
+  color: var(--vscode-icon-foreground, #333333);
 }
 
 .moge-toolbar-btn:focus-visible {
@@ -137,10 +148,13 @@ body {
   max-height: calc(100vh - 24px);
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  border: none;
   border-radius: 12px;
   background: var(--vscode-editorWidget-background, #ffffff);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.26), 0 0 0 1px rgba(128, 128, 128, 0.16);
+  /* 外描边不会穿过盖在右上角的按钮；第一层必须放在投影前面。 */
+  box-shadow:
+    0 0 0 1px var(--vscode-editorWidget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35))),
+    0 12px 34px rgba(0, 0, 0, 0.26);
   overflow: hidden;
   font-family: var(--vscode-font-family);
   font-size: 12px;
@@ -163,19 +177,15 @@ body {
     visibility 0s linear 0s;
 }
 
-/* 面板展开时，图标留在右上角 —— 它就是「收回去」那颗按钮 */
-.moge-toolbar-open .moge-toolbar-btn {
-  opacity: 1;
-  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
-}
-
 .moge-panel-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   flex: none;
+  box-sizing: border-box;
+  min-height: 40px;
   /* 右侧给那块「变成卡片一部分」的按钮留位置 */
-  padding: 10px 48px 9px 14px;
+  padding: 0 52px 0 14px;
   border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.28));
   background: var(--vscode-editorWidget-background, #ffffff);
 }
@@ -425,16 +435,6 @@ body {
 .moge-panel-link:hover {
   background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.18));
 }
-
-
-.moge-toolbar:hover .moge-toolbar-btn,
-.moge-toolbar-btn:hover,
-.moge-toolbar-btn:focus-visible {
-  opacity: 1;
-  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
-  outline: none;
-}
-
 /* 字数统计面板 */
 body.moge-stats {
   overflow: auto;
