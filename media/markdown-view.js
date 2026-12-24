@@ -159,16 +159,30 @@
     return {
       decos: decos,
 
-      /* 光标正在「编辑」的块：true 时 hide() 不生效（显示 markdown 源码） */
-      reveal: false,
-      setReveal: function (v) {
-        this.reveal = !!v;
-      },
-
-      /* 光标所在的行：只这一行的 hide() 不生效（同一段里其它行照常渲染） */
+      /* 光标所在的行：块级标记（# / > / 围栏 / 表格分隔行）在这行时不隐藏 */
       revealLine: -1,
       setRevealLine: function (lineNumber) {
         this.revealLine = isNum(lineNumber) ? lineNumber : -1;
+      },
+
+      /*
+       * 光标所在的行内语法块：true 时这个块的标记不隐藏。
+       * 行内标记按「块」判断（不是按行）—— 同一行里两个 ** 时，
+       * 光标在第一个里就只露第一个，第二个照常渲染。
+       */
+      revealInline: false,
+      setRevealInline: function (v) {
+        this.revealInline = !!v;
+      },
+
+      /*
+       * 跨行的行内块：只露「光标所在这一行」上的标记。
+       * （一对 ** 裹了三行时，动一行只让那一行的标记冒出来，
+       *   其它行不动 —— 与用户说的「动一行别的别变」一致。）
+       */
+      revealInlineLine: -1,
+      setRevealInlineLine: function (lineNumber) {
+        this.revealInlineLine = isNum(lineNumber) ? lineNumber : -1;
       },
 
       /* 上样式 */
@@ -195,8 +209,14 @@
 
       /* 隐藏一段 */
       hide: function (start, end, base) {
-        if (this.reveal) return;
         if (this.revealLine >= 0 && ctx.lineOf(start) === this.revealLine) return;
+        push(start, end, 'moge-md-hide', (base || 'moge-md') + '-hide');
+      },
+
+      /* 隐藏一段（行内标记）：光标在这个行内块里时不隐藏 */
+      hideInline: function (start, end, base) {
+        if (this.revealInline) return;
+        if (this.revealInlineLine >= 0 && ctx.lineOf(start) === this.revealInlineLine) return;
         push(start, end, 'moge-md-hide', (base || 'moge-md') + '-hide');
       },
 
@@ -223,11 +243,11 @@
         if (me <= ms) return;
         if (ms >= s && me <= e) {
           /* 兜底：记号与内容重叠（不该发生），整段藏 */
-          this.hide(ms, me, base);
+          this.hideInline(ms, me, base);
           return;
         }
-        if (ms < s) this.hide(ms, s, base);
-        if (me > e) this.hide(e, me, base);
+        if (ms < s) this.hideInline(ms, s, base);
+        if (me > e) this.hideInline(e, me, base);
       },
 
       /* 隐藏代码块首尾的围栏行 */
@@ -272,19 +292,19 @@
         var found = false;
 
         if (s - 1 >= 0 && text.charAt(s - 1) === '[') {
-          this.hide(s - 1, s, 'moge-md-link');
+          this.hideInline(s - 1, s, 'moge-md-link');
           found = true;
         }
         var p = e;
         if (p < text.length && text.charAt(p) === ']') {
-          this.hide(p, p + 1, 'moge-md-link');
+          this.hideInline(p, p + 1, 'moge-md-link');
           found = true;
           p += 1;
         }
         if (p < text.length && text.charAt(p) === '(') {
           var close = text.indexOf(')', p);
           if (close >= 0) {
-            this.hide(p, close + 1, 'moge-md-link');
+            this.hideInline(p, close + 1, 'moge-md-link');
             found = true;
           }
         }
@@ -293,7 +313,7 @@
           var ms = inl.markerStart;
           var me = inl.markerEnd;
           if (isNum(ms) && isNum(me) && me > ms && (me <= s || ms >= e)) {
-            this.hide(ms, me, 'moge-md-link');
+            this.hideInline(ms, me, 'moge-md-link');
           }
         }
       },
@@ -319,7 +339,7 @@
           }
         }
         if (bang >= 0 && close >= 0 && close > bang) {
-          this.hide(bang, close + 1, 'moge-md-image');
+          this.hideInline(bang, close + 1, 'moge-md-image');
           return;
         }
         this.hideInlineMarker(inl, 'moge-md-image');
@@ -544,9 +564,10 @@
     var b = createBuilder(ctx);
 
     /*
-     * 光标所在的行：只有这一行「露出源码」（Typora 式编辑）。
-     * 以前是整个块都露出 —— 一个段里连着三行 **加粗**，光标点到一行，
-     * 三行的 ** 会一起冒出来（其它行也跟着变）。改成按行，就只动光标这一行。
+     * Typora 式编辑：光标在哪个语法块里，就只露出那个块的源码。
+     *   · 行内语法（** / * / ` / 链接）：光标在这个 span 里 → 露这个 span 的标记
+     *   · 块级标记（# / > / 围栏 / 表格分隔行）：光标在这一行 → 露这一行的标记
+     * 所以三行连着的 **…** 段里，点哪一行只动哪一行；跨行的 **…** 也只露自己。
      */
     var caret = isNum(options.caretOffset) ? options.caretOffset : -1;
     var caretLine = caret >= 0 ? ctx.lineOf(caret) : -1;
@@ -560,11 +581,27 @@
       }
     }
     for (var j = 0; j < inlines.length; j++) {
+      var il = inlines[j];
+      /*
+       * 光标在这个行内块里 → 露它的标记。
+       * 范围用 markerStart..markerEnd（含标记本身）——
+       * 这样光标点在加粗的**开头**（第 2 列）时也会露出来。
+       * 跨行的块（一对 ** 裹了三行）：只露光标所在那行的标记，
+       * 别的行不动 —— 跟用户说的「动一行别的别变」一致。
+       */
+      var inSpan = caret >= il.markerStart && caret <= il.markerEnd;
+      var spanFirst = ctx.lineOf(il.markerStart);
+      var spanLast = ctx.lineOf(Math.max(il.markerStart, il.markerEnd - 1));
+      var crossLine = spanFirst !== spanLast;
+      b.setRevealInline(inSpan && !crossLine);
+      b.setRevealInlineLine(inSpan && crossLine ? caretLine : -1);
       try {
-        applyInline(b, ctx, inlines[j]);
+        applyInline(b, ctx, il);
       } catch (_) {
         /* 同上 */
       }
+      b.setRevealInline(false);
+      b.setRevealInlineLine(-1);
     }
 
     /* 3. 换掉上一批装饰 */

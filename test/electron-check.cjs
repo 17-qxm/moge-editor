@@ -16,7 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow } = require('electron');
-const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ, PROBE_TYPEWRITER, PROBE_CODEBLOCK, PROBE_EDITLOGIC, PROBE_JUSTIFY_MD } = require('./harness.js');
+const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ, PROBE_TYPEWRITER, PROBE_CODEBLOCK, PROBE_EDITLOGIC, PROBE_JUSTIFY_MD, PROBE_REVEAL_SPAN } = require('./harness.js');
 
 /** #rrggbb -> rgb(r, g, b) */
 function hexToRgb(hex) {
@@ -279,6 +279,34 @@ app.whenReady().then(async () => {
       const t3b = JSON.parse(three);
       if (!(t3b[0] === '**第一行**' && t3b[1] === '第二行' && t3b[2] === '第三行')) {
         fail('多行 ** 块：光标移到第 1 行后只有第 1 行露源码: ' + three);
+      }
+
+      await win.webContents.executeJavaScript(PROBE_MARKDOWN_SET);
+      await new Promise((r) => setTimeout(r, 300));
+
+      /*
+       * Typora 式编辑（span 级）：光标在哪个语法块里就只露那个块。
+       *   · 三行各有一对 ** → 点哪行只露哪行
+       *   · 同一行两个 **   → 光标在第一个里就只露第一个（第二个照常渲染）
+       */
+      const rs = await win.webContents.executeJavaScript(PROBE_REVEAL_SPAN);
+      if (!rs) fail('没有拿到 span 级露源码的探针结果');
+      else {
+        if (rs.a2[1] !== '**第二行**' || rs.a2[0] !== '第一行' || rs.a2[2] !== '第三行') {
+          fail('光标在第 2 行时不是只露这一行: ' + JSON.stringify(rs.a2));
+        }
+        if (rs.a3[2] !== '**第三行**' || rs.a3[0] !== '第一行' || rs.a3[1] !== '第二行') {
+          fail('光标在第 3 行时不是只露这一行: ' + JSON.stringify(rs.a3));
+        }
+        if (rs.a1[0] !== '**第一行**' || rs.a1[1] !== '第二行' || rs.a1[2] !== '第三行') {
+          fail('光标在第 1 行时不是只露这一行: ' + JSON.stringify(rs.a1));
+        }
+        if (rs.c1 !== '**粗** 中间 粗2') {
+          fail('同一行两个 **：光标在第一个里却露了别的: ' + JSON.stringify(rs.c1));
+        }
+        if (rs.c2 !== '粗 中间 **粗2**') {
+          fail('同一行两个 **：光标移到第二个却没换过来: ' + JSON.stringify(rs.c2));
+        }
       }
 
       await win.webContents.executeJavaScript(PROBE_MARKDOWN_SET);

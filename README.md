@@ -159,9 +159,26 @@ code --install-extension moge-editor-0.2.0.vsix
 **Typora 式编辑**：**光标所在的那一行**才露出 markdown 源码（`# `、`**`、`> `、围栏、
 表格分隔行……），可以直接改；光标移开，标记又藏回去变回渲染态。**只动这一行** ——
 三行连着的 `**…**` 段里，光标点到一行，不会把三行的 `**` 一起变出来。
+
+行内标记（`**`、`*`、`~~`、`` ` ``、`[]()`）是**按「块」判定**的：光标落在哪个行内语法块里，
+就只露那个块 —— **同一行里有两对 `**` 时，光标在第一对里就只露第一对**，第二对照常渲染；
+一对 `**` 跨了多行时，只露**光标所在那一行**的标记，其它行不动。
+
 实现：`refreshMarkdown()` 把 `caretOffset`（`model.getOffsetAt(editor.getPosition())`）
-传进 `applyMarkdown` 得到 `caretLine`；`b.setRevealLine(caretLine)` 让该行的 `hide()` 跳过，
-`onDidChangeCursorSelection` 里光标换行就重算。
+传进 `applyMarkdown`；块级标记用 `b.setRevealLine(caretLine)`（整行都算「在块里」），
+行内标记用 `b.setRevealInline()` / `b.setRevealInlineLine()`（按 `markerStart..markerEnd` 判断）。
+`onDidChangeCursorSelection` 里按**偏移**（不是行号）判断要不要重算 ——
+所以光标在**同一行内**从一个 `**` 走到另一个 `**`，露出的源码也会跟着换。
+
+**跨行的强调**：`*粗\n体*` 这种强调**跨行也算**（CommonMark 允许），
+但行内代码和链接**必须在一行内**（跨行的 `` ` `` 和 `[]()` 不算语法）。
+实现：`lib/markdown.js` 的 `scanInlineRange()` 多了 `lineEndOf` / `crossLine` 两个参数 ——
+段落块整段扫（`crossLine = true`），其它块仍逐行扫。
+
+**Markdown 渲染后的两端对齐**：字距是按**渲染出来的**字符加的，被 `display:none` 藏起来的
+标记（`**` 等）既不占宽度也不吃字距。所以补丁里数的是**可见字符数**
+（`mogeVisibleCharCount()` 遍历 DOM 跳过隐藏元素），而不是 `textContent` 的长度 ——
+后者会把字距摊薄，行尾差 3~4px 对不齐。
 
 **编辑小逻辑**：打一个反引号 `` ` `` → 自动补成一对 `` `` ``（光标在中间，直接写行内代码）；
 再打反引号会跳过闭合的那个；`[` 也会自动补 `]`（`]` 会跳过）。围栏代码块里不配对（照常单打）。
@@ -179,6 +196,7 @@ code --install-extension moge-editor-0.2.0.vsix
 
 > 隐藏标记用的是 `display:none`。Monaco 的光标位置是量 DOM 得到的，所以隐藏之后
 > 光标 / 选区依然落在正确的地方。
+> 但也正因为隐藏了，两端对齐的字距统计必须只数**可见**字符（见上面 5.4）。
 
 ### 5.5 主题跟随 VS Code（精确到颜色）
 

@@ -77,9 +77,30 @@ const HARNESS_HTML = `<!DOCTYPE html>
 <script>
   window.__messages = [];
   window.__consoleErrors = [];
+  window.__sendInit = function () {
+    window.postMessage({
+      type: 'init',
+      text: ${JSON.stringify(SAMPLE)},
+      eol: 1,
+      themeKind: ${JSON.stringify(process.env.MOGE_THEME_KIND || 'light')},
+      settings: ${JSON.stringify(SETTINGS)},
+    }, '*');
+  };
   window.acquireVsCodeApi = function () {
     return {
-      postMessage: function (msg) { window.__messages.push(msg); },
+      postMessage: function (msg) {
+        window.__messages.push(msg);
+        /*
+         * 跟真实 VS Code 一样：webview 侧说「ready」了才下发 init。
+         * webview 模块是顶层 await import()（要加载几 MB 的 monaco），
+         * 它的 message 监听器注册得比 window load 晚 ——
+         * 按固定时间发 init 会把消息丢掉，编辑器就永远建不起来。
+         */
+        if (msg && msg.type === 'ready' && !window.__initSent) {
+          window.__initSent = true;
+          window.__sendInit();
+        }
+      },
       getState: function () { return {}; },
       setState: function () {},
     };
@@ -92,16 +113,14 @@ const HARNESS_HTML = `<!DOCTYPE html>
 <script src="/media/markdown-view.js"></script>
 <script type="module" src="/media/moge-editor.js"></script>
 <script>
+  /* 兜底：万一 ready 没来（老页面），30 秒后也发一次 init */
   window.addEventListener('load', function () {
     setTimeout(function () {
-      window.postMessage({
-        type: 'init',
-        text: ${JSON.stringify(SAMPLE)},
-        eol: 1,
-        themeKind: ${JSON.stringify(process.env.MOGE_THEME_KIND || 'light')},
-        settings: ${JSON.stringify(SETTINGS)},
-      }, '*');
-    }, 200);
+      if (!window.__initSent) {
+        window.__initSent = true;
+        window.__sendInit();
+      }
+    }, 30000);
   });
 </script>
 </body>
@@ -362,11 +381,12 @@ const PROBE_MARKDOWN = `(() => {
   };
 })()`;
 
-/** Typora 式编辑：把光标放进段落里 → 这一块应该露出 markdown 源码（不再全部隐藏） */
+/** Typora 式编辑：把光标放进**行内语法块**里 → 这个块应该露出 markdown 源码
+ *  （第 3 行是「这是一段 **加粗** 和 *斜体* …」，第 9 列正好落在「加粗」里） */
 const PROBE_REVEAL_IN = `(() => {
   const ed = window.__mogeEditor;
   if (!ed) return null;
-  ed.setPosition({ lineNumber: 3, column: 4 });
+  ed.setPosition({ lineNumber: 3, column: 9 });
   return true;
 })()`;
 
@@ -472,6 +492,41 @@ const PROBE_JUSTIFY_MD = `(async () => {
   return { total: lines.length, just: just.length, rights: just.map((x) => x.right) };
 })()`;
 
+/** Typora 式编辑：光标在哪个语法块里，就只露那个块（其它行 / 其它块不动） */
+const PROBE_REVEAL_SPAN = `(async () => {
+  const e = window.__mogeEditor, m = e.getModel();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const lines = () =>
+    [...document.querySelectorAll('.monaco-editor .view-line')]
+      .slice(0, 3)
+      .map((l) => l.innerText.replace(/ /g, ' '));
+  const put = async (text, line, col, expect) => {
+    m.setValue(text);
+    window.__mogeRefreshMarkdown();
+    await sleep(400);
+    e.setPosition({ lineNumber: line, column: col });
+    /* DOM 更新是懒的（隐藏窗口里可能要一秒多）—— 轮询到期望值为止 */
+    for (let i = 0; i < 40; i++) {
+      await sleep(250);
+      const ls = lines();
+      if (!expect || ls.join('|') === expect.join('|')) return ls;
+    }
+    return lines();
+  };
+
+  /* A: 三行各有一对 ** —— 点哪行只露哪行 */
+  const three = '**第一行**\\n**第二行**\\n**第三行**';
+  const a2 = await put(three, 2, 3, ['第一行', '**第二行**', '第三行']);
+  const a3 = await put(three, 3, 3, ['第一行', '第二行', '**第三行**']);
+  const a1 = await put(three, 1, 3, ['**第一行**', '第二行', '第三行']);
+
+  /* C: 同一行两个 ** —— 光标在第一个里就只露第一个 */
+  const c1 = (await put('**粗** 中间 **粗2**', 1, 3, ['**粗** 中间 粗2']))[0];
+  const c2 = (await put('**粗** 中间 **粗2**', 1, 12, ['粗 中间 **粗2**']))[0];
+
+  return { a1: a1, a2: a2, a3: a3, c1: c1, c2: c2 };
+})()`;
+
 module.exports = {
   SAMPLE,
   SETTINGS,
@@ -495,4 +550,5 @@ module.exports = {
   PROBE_CODEBLOCK,
   PROBE_EDITLOGIC,
   PROBE_JUSTIFY_MD,
+  PROBE_REVEAL_SPAN,
 };

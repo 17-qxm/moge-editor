@@ -234,8 +234,14 @@ test('行内：下划线在词内不算语法', () => {
 });
 
 test('行内：语法不能跨行', () => {
-  eq(scan('**粗\n体**\n').inlines.length, 0, '跨行的粗体不算');
+  /* CommonMark：强调可以跨软换行（行内代码 / 链接不行） */
+  const b = scan('**粗\n体**\n').inlines[0];
+  eq(scan('**粗\n体**\n').inlines.length, 1, '跨行的粗体算粗体');
+  eq(b && b.type, 'bold', '跨行的粗体类型');
+  eq(b && b.markerStart, 0, '跨行粗体的标记起点');
+  eq(b && b.markerEnd, '**粗\n体**'.length, '跨行粗体的标记终点');
   eq(scan('`代码\n结束`\n').inlines.length, 0, '跨行的行内代码不算');
+  eq(scan('[链\n接](http://a)\n').inlines.length, 0, '跨行的链接不算');
 });
 
 test('转义：反斜杠转义的字符不当语法', () => {

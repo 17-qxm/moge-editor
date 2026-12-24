@@ -252,6 +252,44 @@ function mogeMeasureTrailingWhitespace(font, fontSize, ch) {
     MOGE_TRAIL_CACHE.set(key, result);
     return result;
 }
+
+/**
+ * 数一行里「真正渲染出来」的字符数。
+ *
+ * letter-spacing 是按**渲染出来的**字符加的：被 display:none 藏起来的
+ * 标记（markdown 的 ** / # 等）既不占宽度，也不吃字距。
+ * 但 inner.textContent 里它们仍然存在 —— 拿 textContent 的长度去摊字距，
+ * 字距就会被摊薄，行尾差几个像素对不齐（实测：49 vs 45 → 差 3~4px）。
+ *
+ * 所以这里遍历 DOM，只数「可见」的文本节点。
+ */
+function mogeVisibleCharCount(el) {
+    if (!el) {
+        return 0;
+    }
+    let n = 0;
+    const walk = (node) => {
+        for (let child = node.firstChild; child; child = child.nextSibling) {
+            if (child.nodeType === 3) {
+                // 文本节点
+                n += Array.from(child.nodeValue || '').length;
+            } else if (child.nodeType === 1) {
+                // 元素节点：display:none 的（隐藏的 markdown 标记）不算
+                const inline = child.style;
+                if (inline && inline.display === 'none') {
+                    continue;
+                }
+                const cs = getComputedStyle(child);
+                if (cs && cs.display === 'none') {
+                    continue;
+                }
+                n += mogeVisibleCharCount(child);
+            }
+        }
+    };
+    walk(el);
+    return n;
+}
 `;
 
 const JUSTIFY_METHOD = `
@@ -327,7 +365,12 @@ const JUSTIFY_METHOD = `
         if (!targetWidth || targetWidth <= 0) {
             return;
         }
-        // 第一遍：清除旧字距 + 收集需要测量的行（统一写样式，避免多次重排）
+        // 第一遍（只读）：收集要测量的行 + 数「可见字符数」
+        //
+        // 字距是按**渲染出来的**字符加的：被 display:none 藏起来的
+        // markdown 标记（** / # 等）既不占宽度，也不吃字距。
+        // 所以这里数「可见字符数」，不能拿 textContent 的长度 ——
+        // 那会把字距摊薄，行尾差几个像素对不齐（实测 49 vs 45 → 差 3~4px）。
         const items = [];
         for (let lineNumber = startLineNumber; lineNumber <= endLineNumber; lineNumber++) {
             const line = this._visibleLines.getVisibleLine(lineNumber);
@@ -342,12 +385,6 @@ const JUSTIFY_METHOD = `
             if (!inner) {
                 continue;
             }
-            // 行尾标点 token（由 viewLine.js 的 inline decoration 单独分出来）
-            const punctEl = inner.querySelector ? inner.querySelector('.moge-justify-punctuation') : null;
-            if (punctEl && punctEl.style.letterSpacing) {
-                // 清除上一轮的负字距（monaco 会复用 DOM 节点）
-                punctEl.style.letterSpacing = '';
-            }
             // 不是满行（段落末行）=> 保持左对齐
             let continues = false;
             try {
@@ -356,26 +393,41 @@ const JUSTIFY_METHOD = `
                 continues = false;
             }
             if (!continues) {
-                domNode.style.letterSpacing = '';
-                line.resetCachedWidth();
+                // 段落末行：保持左对齐（第二遍统一清字距）
+                items.push({ line: line, domNode: domNode, inner: inner, skip: true, count: 0 });
                 continue;
             }
-            const text = inner.textContent || '';
-            if (!text.length) {
-                domNode.style.letterSpacing = '';
-                line.resetCachedWidth();
+            const count = mogeVisibleCharCount(inner);
+            if (!count) {
+                // 整行都被藏起来了（空行 / 纯标记行）=> 清字距
+                items.push({ line: line, domNode: domNode, inner: inner, skip: true, count: 0 });
                 continue;
             }
-            domNode.style.letterSpacing = '0px';
-            // 字距是按「字符」加的，用码点计数（代理对算一个字）
-            items.push({ line, domNode, inner, punctEl: punctEl, count: Array.from(text).length });
+            // 行尾标点 token（由 viewLine.js 的 inline decoration 单独分出来）
+            const punctEl = inner.querySelector ? inner.querySelector('.moge-justify-punctuation') : null;
+            items.push({ line, domNode, inner, punctEl: punctEl, count: count });
         }
-        if (!items.length) {
+
+        // 第二遍（只写）：清掉旧字距（monaco 会复用 DOM 节点）+ 把待测行归零
+        for (const item of items) {
+            if (item.punctEl && item.punctEl.style.letterSpacing) {
+                // 清除上一轮的负字距
+                item.punctEl.style.letterSpacing = '';
+            }
+            if (item.skip) {
+                item.domNode.style.letterSpacing = '';
+                item.line.resetCachedWidth();
+                continue;
+            }
+            item.domNode.style.letterSpacing = '0px';
+        }
+        const measurable = items.filter((it) => !it.skip);
+        if (!measurable.length) {
             return;
         }
 
-        // 第二遍：测量自然宽度（只读，不写样式 —— 避免每读一行就触发一次重排）
-        for (const item of items) {
+        // 第三遍（只读）：测量自然宽度
+        for (const item of measurable) {
             // 用 getBoundingClientRect 取小数宽度（offsetWidth 会被取整，
             // 最多能带来 1px 的误差）
             const naturalWidth = item.inner.getBoundingClientRect().width;
@@ -406,8 +458,8 @@ const JUSTIFY_METHOD = `
             }
         }
 
-        // 第三遍：写入字距（只写，不再读布局）
-        for (const item of items) {
+        // 第四遍（只写）：写入字距（不再读布局）
+        for (const item of measurable) {
             if (item.skip) {
                 item.domNode.style.letterSpacing = '';
                 item.line.resetCachedWidth();

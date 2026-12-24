@@ -496,8 +496,8 @@ let spaceRatio = null;
 /* 最近一次 markdown 扫描结果（统计可见文本时用） */
 let markdownScan = null;
 
-/* 上一次 refreshMarkdown 时的光标行（光标没换行就不用重算） */
-let lastMarkdownCaretLine = -1;
+/* 上一次 refreshMarkdown 时的光标偏移（光标没动就不用重算） */
+let lastMarkdownCaretOffset = -1;
 
 /* Ctrl + 滚轮的缩放倍率（1 = 100%），按文件记住 */
 let zoomFactor = 1;
@@ -630,7 +630,7 @@ function refreshMarkdown() {
     /* 光标偏移：光标所在的那个块要露出 markdown 源码（Typora 式编辑） */
     const pos = editor.getPosition ? editor.getPosition() : null;
     const caretOffset = pos && model.getOffsetAt ? model.getOffsetAt(pos) : -1;
-    lastMarkdownCaretLine = pos ? pos.lineNumber : -1;
+    lastMarkdownCaretOffset = caretOffset;
     view.applyMarkdown(editor, model, scan, {
       fontSize: effectiveFontSize(),
       lineHeight,
@@ -1445,11 +1445,16 @@ function createEditor(text, eol) {
 
   editor.onDidChangeCursorSelection(() => {
     if (settings && settings.typewriter) typewriterFollow();
-    /* 光标换到别的块 -> 重新算 markdown 的「露出源码」范围 */
+    /*
+     * 光标动了 -> 重新算 markdown 的「露出源码」范围。
+     * 以前只在「换行」时才算 —— 同一行里从一个 ** 走到另一个 **，
+     * 露出来的源码不跟着变（点了没反应）。
+     * 现在按「光标偏移」判断：落在哪个行内块里就露哪个。
+     */
     const p = editor.getPosition ? editor.getPosition() : null;
-    const line = p ? p.lineNumber : -1;
-    if (line !== lastMarkdownCaretLine) {
-      lastMarkdownCaretLine = line;
+    const offset = p && model && model.getOffsetAt ? model.getOffsetAt(p) : -1;
+    if (offset !== lastMarkdownCaretOffset) {
+      lastMarkdownCaretOffset = offset;
       refreshMarkdown();
     }
     pushStats();
