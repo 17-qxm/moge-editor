@@ -136,7 +136,7 @@ function main() {
     const full = path.join(ROOT, name);
     if (fs.existsSync(full)) files.push({ name: 'extension/' + name, data: fs.readFileSync(full) });
   }
-  for (const dir of ['lib', 'themes']) {
+  for (const dir of ['lib', 'themes', 'media']) {
     const full = path.join(ROOT, dir);
     if (fs.existsSync(full)) collect(full, 'extension/' + dir, files);
   }

@@ -3,104 +3,120 @@
 /**
  * 墨阁编辑器 —— VS Code 扩展主进程。
  *
- * 设计原则：**不自带编辑器内核**。
- * VS Code 自己的编辑器就是 Monaco，扩展只做三件事：
- *   1. 把 VS Code 原生设置调成「写作向」（写进语言级设置：[markdown] / [plaintext]）；
- *   2. 提供原生 API 能做的写作功能（打字机模式、字数统计、清除段首空格……）；
- *   3. 附带两套配色主题（墨阁白昼 / 墨阁黑夜）。
+ * 只做「编辑器」这一件事：把仓库里打过补丁的 Monaco（原生满行两端对齐）
+ * 做成 VS Code 的自定义编辑器，供 .txt / .md 使用。
+ * 小说 / 章节管理一概不做。
  *
- * 零依赖：除了自己的 lib/count-words.js（字数算法），不引入任何包。
+ * 职责划分：
+ *   extension.js（本文件）  —— 文档 ⇄ webview 的双向同步、命令、状态栏字数
+ *   media/moge-editor.js    —— webview 里加载 Monaco、拼写作向的编辑器选项
+ *   media/moge-editor.css   —— webview 外壳样式
  */
 
 const vscode = require('vscode');
+const path = require('path');
 const CountWords = require('./lib/count-words.js');
 
+const VIEW_TYPE = 'moge.editor';
 const SECTION = 'moge';
 
-/* 写作排版会作用到的语言 */
-const WRITING_LANGUAGES = ['markdown', 'plaintext'];
+/* ------------------------------------------------------------------ 设置 */
 
-const FONT_STACK =
-  '"Songti SC","Source Han Serif SC","Noto Serif CJK SC","STSong",SimSun,Georgia,serif';
-const FONT_STACK_SANS =
-  '-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
-
-/**
- * 写作排版：一组 VS Code 原生设置。
- * 全部是「编辑器本身」就有的选项 —— 所以在 VS Code 里也能随时手动改。
- */
-function buildWritingProfile() {
+/** 读取 moge.* 配置（webview 与主进程共用同一份口径） */
+function readSettings() {
   const cfg = vscode.workspace.getConfiguration(SECTION);
-  const fontFamily = cfg.get('fontFamily') === 'sans' ? FONT_STACK_SANS : FONT_STACK;
-  const fontSize = Number(cfg.get('fontSize')) || 16;
-  const lineHeight = Number(cfg.get('lineHeight')) || 1.85;
+  const get = (key, fallback) => {
+    const v = cfg.get(key);
+    return v === undefined || v === null ? fallback : v;
+  };
+  /*
+   * 缩进：默认跟着 VS Code 自己的 editor.* 走（这样插件里的手感
+   * 和旁边的原生编辑器一致）；关掉「跟随」才用 moge.tabSize 等。
+   */
+  const follow = get('followVSCodeIndent', true) !== false;
+  const vs = vscode.workspace.getConfiguration('editor');
+  const vsTabSize = Number(vs.get('tabSize'));
+  const vsInsertSpaces = vs.get('insertSpaces');
+  const vsDetect = vs.get('detectIndentation');
+  const indent = follow
+    ? {
+        tabSize: vsTabSize === 2 || vsTabSize === 4 || vsTabSize === 8 ? vsTabSize : 4,
+        insertSpaces: vsInsertSpaces === false ? false : true,
+        detectIndentation: vsDetect === true,
+      }
+    : {
+        tabSize: Number(get('tabSize', 4)) || 4,
+        insertSpaces: get('insertSpaces', true) !== false,
+        detectIndentation: !!get('detectIndentation', false),
+      };
   return {
-    /* 自动换行：续行不额外缩进，左右边界都齐平 */
-    'editor.wordWrap': 'on',
-    'editor.wrappingIndent': 'none',
-    'editor.wrappingStrategy': 'advanced',
-    /* 中文标点算作词的一部分（ASCII 分词集并上中文标点） */
-    'editor.wordSeparators':
-      '，。！？；：、（）【】《》〈〉“”‘’…—～,.;:!\'"()[]{}<>|\\/@#$%^&*-+=~`',
-    /* 中文里手打「」比自动配对更准 */
-    'editor.autoClosingQuotes': 'never',
-    'editor.autoClosingBrackets': 'never',
-    'editor.autoSurround': 'never',
-    'editor.matchBrackets': 'never',
-    'editor.bracketPairColorization.enabled': false,
-    'editor.unicodeHighlight.ambiguousCharacters': false,
-    'editor.unicodeHighlight.invisibleCharacters': true,
-    'editor.wordBreak': 'normal',
-    /* 极简外观 */
-    'editor.minimap.enabled': false,
-    'editor.glyphMargin': false,
-    'editor.overviewRulerLanes': 0,
-    'editor.hideCursorInOverviewRuler': true,
-    'editor.occurrencesHighlight': 'off',
-    'editor.selectionHighlight': false,
-    'editor.renderLineHighlight': 'line',
-    'editor.guides.indentation': false,
-    'editor.stickyScroll.enabled': true,
-    'editor.renderWhitespace': 'selection',
-    'editor.renderFinalNewline': 'dimmed',
-    'editor.scrollbar.size': 10,
-    'editor.scrollBeyondLastLine': false,
-    'editor.mouseWheelZoom': false,
-    'editor.smoothScrolling': true,
-    'editor.cursorBlinking': 'smooth',
-    'editor.cursorSmoothCaretAnimation': 'on',
-    'editor.padding.top': 20,
-    'editor.padding.bottom': 40,
-    /* 不打扰 */
-    'editor.quickSuggestions.other': false,
-    'editor.quickSuggestions.comments': false,
-    'editor.quickSuggestions.strings': false,
-    'editor.suggestOnTriggerCharacters': false,
-    'editor.parameterHints.enabled': false,
-    'editor.inlineSuggest.enabled': false,
-    'editor.hover.enabled': false,
-    'editor.inlayHints.enabled': 'off',
-    'editor.codeLens': false,
-    'editor.links': false,
-    'editor.linkedEditing': false,
-    'editor.formatOnPaste': false,
-    'editor.formatOnType': false,
-    /* 排版 */
-    'editor.fontFamily': fontFamily,
-    'editor.fontSize': fontSize,
-    'editor.lineHeight': Math.round(fontSize * lineHeight),
-    /* 缩进：走 VS Code 原生机制 */
-    'editor.tabSize': Number(cfg.get('tabSize')) || 4,
-    'editor.insertSpaces': cfg.get('insertSpaces') !== false,
-    'editor.detectIndentation': cfg.get('detectIndentation') === true,
+    justify: !!get('justify', true),
+    fontFamily: get('fontFamily', 'serif'),
+    fontSize: Number(get('fontSize', 16)),
+    lineHeight: Number(get('lineHeight', 1.85)),
+    spaceWidth: get('spaceWidth', 'half'),
+    typewriter: !!get('typewriter', false),
+    tabSize: indent.tabSize,
+    insertSpaces: indent.insertSpaces,
+    detectIndentation: indent.detectIndentation,
+    followVSCodeIndent: follow,
+    themeMode: get('theme.mode', 'vscode'),
+    themePalette: get('theme.palette', 'moge'),
+    themeColors: {
+      bg: String(get('theme.background', '') || ''),
+      fg: String(get('theme.foreground', '') || ''),
+      cursor: String(get('theme.cursor', '') || ''),
+      selection: String(get('theme.selection', '') || ''),
+      lineHighlight: String(get('theme.lineHighlight', '') || ''),
+      gutter: String(get('theme.gutter', '') || ''),
+      whitespace: String(get('theme.whitespace', '') || ''),
+      widgetBg: String(get('theme.widgetBackground', '') || ''),
+      widgetBorder: String(get('theme.widgetBorder', '') || ''),
+    },
+    language: get('language', 'plaintext'),
+    wordWrap: !!get('wordWrap', true),
+    wordBreak: get('wordBreak', 'normal'),
+    showWhitespace: get('showWhitespace', 'selection'),
+    guides: !!get('guides', false),
+    columnSelection: !!get('columnSelection', false),
+    bracketPairColorization: !!get('bracketPairColorization', false),
+    trimAutoWhitespace: !!get('trimAutoWhitespace', true),
+    insertFinalNewline: !!get('insertFinalNewline', false),
+    contentWidth: Number(get('contentWidth', 780)),
   };
 }
 
-/* -------------------------------------------------------------- 统计 */
+/** 写回一项全局配置（用户设置） */
+function updateSetting(key, value) {
+  return vscode.workspace
+    .getConfiguration(SECTION)
+    .update(key, value, vscode.ConfigurationTarget.Global);
+}
+
+/* -------------------------------------------------------------- 文本工具 */
+
+/**
+ * 求 old → new 的最小替换（公共前后缀裁剪）。
+ * 返回 { startOffset, endOffset, text }，偏移都是 UTF-16 码元，和 VS Code 一致。
+ */
+function computeMinimalEdit(oldText, newText) {
+  if (oldText === newText) return null;
+  const max = Math.min(oldText.length, newText.length);
+  let start = 0;
+  while (start < max && oldText.charCodeAt(start) === newText.charCodeAt(start)) start++;
+  let endOld = oldText.length;
+  let endNew = newText.length;
+  while (endOld > start && endNew > start && oldText.charCodeAt(endOld - 1) === newText.charCodeAt(endNew - 1)) {
+    endOld--;
+    endNew--;
+  }
+  return { startOffset: start, endOffset: endOld, text: newText.slice(start, endNew) };
+}
 
 /** 数字加千分位 */
 function formatNumber(n) {
-  return (Number(n) || 0).toLocaleString('zh-CN');
+  const v = Number(n) || 0;
+  return v.toLocaleString('zh-CN');
 }
 
 /** 今天的日期键 */
@@ -110,6 +126,24 @@ function todayKey() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+/**
+ * 今日新增字数：按「文件 × 日期」记在扩展的全局状态里。
+ * 只累计净增加（删字不倒扣）—— 和网页版「今日新增」的口径一致。
+ */
+function addDailyWords(context, uri, delta) {
+  if (!delta || delta <= 0 || !context) return 0;
+  const key = `moge-daily:${todayKey()}:${uri.toString()}`;
+  const store = context.globalState;
+  const current = Number(store.get(key) || 0) + delta;
+  void store.update(key, current);
+  return current;
+}
+
+function readDailyWords(context, uri) {
+  if (!context || !uri) return 0;
+  const key = `moge-daily:${todayKey()}:${uri.toString()}`;
+  return Number(context.globalState.get(key) || 0);
+}
 /** 文本统计（口径与网页版一致：汉字逐字 + 英文/数字按词） */
 function computeStats(text) {
   const t = String(text || '');
@@ -123,258 +157,421 @@ function computeStats(text) {
   };
 }
 
-/* -------------------------------------------------------------- 管理器 */
+/* ------------------------------------------------------------ webview 页 */
+
+function nonce() {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let out = '';
+  for (let i = 0; i < 32; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  return out;
+}
+
+/** 自定义编辑器的页面 */
+function editorHtml(webview, extensionUri) {
+  const media = vscode.Uri.joinPath(extensionUri, 'media');
+  const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'moge-editor.js'));
+  const countUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'count-words.js'));
+  const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'moge-editor.css'));
+  const monacoCssUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'monaco', 'monaco.esm.css'));
+  const n = nonce();
+  const csp = [
+    "default-src 'none'",
+    `img-src ${webview.cspSource} data:`,
+    `style-src ${webview.cspSource} 'unsafe-inline'`,
+    `font-src ${webview.cspSource} data:`,
+    `script-src ${webview.cspSource} 'nonce-${n}'`,
+    `worker-src ${webview.cspSource} blob:`,
+    `connect-src ${webview.cspSource} blob:`,
+  ].join('; ');
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="stylesheet" href="${monacoCssUri}" />
+<link rel="stylesheet" href="${styleUri}" />
+<title>墨阁编辑器</title>
+</head>
+<body>
+<div id="moge-host" class="moge-host"></div>
+<script nonce="${n}" src="${countUri}"></script>
+<script nonce="${n}" type="module" src="${scriptUri}"></script>
+</body>
+</html>`;
+}
+
+/** 字数统计面板 */
+function statsHtml(webview, extensionUri, stats, fileName, selection) {
+  const media = vscode.Uri.joinPath(extensionUri, 'media');
+  const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'moge-editor.css'));
+  const n = nonce();
+  const csp = [
+    "default-src 'none'",
+    `style-src ${webview.cspSource} 'unsafe-inline'`,
+    `script-src ${webview.cspSource} 'nonce-${n}'`,
+  ].join('; ');
+  const rows = [
+    ['字数（净字）', stats.words],
+    ['字符数', stats.chars],
+    ['字符数（不含空白）', stats.charsNoSpace],
+    ['段落数', stats.paragraphs],
+    ['行数', stats.lines],
+  ];
+  const selRows = selection
+    ? [
+        ['选区字数', selection.words],
+        ['选区字符数', selection.chars],
+      ]
+    : [];
+  const body = rows
+    .concat(selRows)
+    .map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`)
+    .join('');
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="${csp}" />
+<link rel="stylesheet" href="${styleUri}" />
+<title>墨阁 · 字数统计</title>
+</head>
+<body class="moge-stats">
+<h1>${escapeHtml(fileName || '')}</h1>
+<table>${body}</table>
+<p class="moge-stats-hint">口径：汉字逐字计 1，英文 / 数字按词计 1，标点与空白不计。</p>
+</body>
+</html>`;
+}
+
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[c]);
+}
+
+/* --------------------------------------------------------------- 会话类 */
+
+/**
+ * 一个自定义编辑器实例 = 一个文档 + 一个 webview。
+ * 同步策略：
+ *   · webview → 文档：webview 报全文，主进程算出最小替换后 applyEdit（保住光标与撤销粒度）
+ *   · 文档 → webview：文档被外部改动时（撤销、另开编辑器改、Git 冲突）把全文推回 webview
+ *   · 自己刚写进去的内容靠 appliedQueue 认领，避免「推回去 → 又被推出来」的回环
+ */
+class EditorSession {
+  constructor(extensionUri, document, panel) {
+    this.extensionUri = extensionUri;
+    this.document = document;
+    this.panel = panel;
+    this.appliedQueue = [];
+    this.disposables = [];
+    this.selection = null;
+    this.stats = computeStats(document.getText());
+    this.lastWords = null;
+    this.spaceRatio = null;
+
+    panel.webview.onDidReceiveMessage((msg) => this.onMessage(msg), null, this.disposables);
+    panel.onDidChangeViewState(
+      (e) => {
+        if (e.webviewPanel.active) Manager.active = this;
+      },
+      null,
+      this.disposables
+    );
+
+    const sub = vscode.workspace.onDidChangeTextDocument(
+      (e) => {
+        if (e.document === this.document) this.onDocumentChanged();
+      },
+      null,
+      this.disposables
+    );
+    this.disposables.push(sub);
+
+    const closeSub = vscode.workspace.onDidCloseTextDocument((d) => {
+      if (d === this.document) this.dispose();
+    });
+    this.disposables.push(closeSub);
+  }
+
+  dispose() {
+    if (this.statsTimer) {
+      clearTimeout(this.statsTimer);
+      this.statsTimer = null;
+    }
+    for (const d of this.disposables) {
+      try {
+        d.dispose();
+      } catch (_) {
+        /* 忽略 */
+      }
+    }
+    this.disposables = [];
+    Manager.sessions.delete(this);
+    if (Manager.active === this) {
+      Manager.active = null;
+      Manager.refreshStatus();
+    }
+  }
+
+  post(message) {
+    this.panel.webview.postMessage(message);
+  }
+
+  postSettings() {
+    this.post({ type: 'settings', settings: readSettings(), themeKind: currentThemeKind() });
+  }
+
+  postDocText(text) {
+    this.post({ type: 'docText', text, eol: this.document.eol, selection: this.selection });
+  }
+
+  async onMessage(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    switch (msg.type) {
+      case 'ready':
+        this.post({
+          type: 'init',
+          text: this.document.getText(),
+          eol: this.document.eol,
+          settings: readSettings(),
+          themeKind: currentThemeKind(),
+        });
+        break;
+      case 'edit':
+        await this.applyText(String(msg.text == null ? '' : msg.text));
+        break;
+      case 'openSettings':
+        /* 左上角设置按钮：跳到 VS Code 的设置页并过滤到墨阁 */
+        await vscode.commands.executeCommand('workbench.action.openSettings', 'moge');
+        break;
+      case 'stats':
+        this.stats = msg.stats || this.stats;
+        if (msg.selection !== undefined) this.selection = msg.selection || null;
+        /* 今日新增：只累计净增加 */
+        const words = msg.stats && Number(msg.stats.words);
+        if (typeof words === 'number' && !Number.isNaN(words)) {
+          if (this.lastWords === null) this.lastWords = words;
+          else if (words > this.lastWords) {
+            addDailyWords(Manager.context, this.document.uri, words - this.lastWords);
+          }
+          this.lastWords = words;
+        }
+        Manager.refreshStatus();
+        break;
+      case 'space':
+        this.spaceRatio = typeof msg.ratio === 'number' ? msg.ratio : null;
+        Manager.refreshStatus();
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** webview 改动了内容 → 写回文档 */
+  async applyText(newText) {
+    const cur = this.document.getText();
+    if (cur === newText) return;
+    const edit = computeMinimalEdit(cur, newText);
+    if (!edit) return;
+    const range = new vscode.Range(
+      this.document.positionAt(edit.startOffset),
+      this.document.positionAt(edit.endOffset)
+    );
+    const wsEdit = new vscode.WorkspaceEdit();
+    wsEdit.replace(this.document.uri, range, edit.text);
+    // 先认领这次写入：文档变更事件回来时靠它判断「这是我自己写的」
+    this.appliedQueue.push(newText);
+    let ok = false;
+    try {
+      ok = await vscode.workspace.applyEdit(wsEdit);
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok) {
+      const i = this.appliedQueue.indexOf(newText);
+      if (i >= 0) this.appliedQueue.splice(i, 1);
+      this.postDocText(this.document.getText());
+    }
+    this.scheduleStats();
+  }
+
+  /** 统计整份文档开销不小，合并到 400ms 一次（webview 也会自己报一份） */
+  scheduleStats() {
+    if (this.statsTimer) clearTimeout(this.statsTimer);
+    this.statsTimer = setTimeout(() => {
+      this.statsTimer = null;
+      this.stats = computeStats(this.document.getText());
+      Manager.refreshStatus();
+    }, 400);
+  }
+
+  /** 文档被改动 → 判断是自己写的还是外部改的 */
+  onDocumentChanged() {
+    const cur = this.document.getText();
+    const idx = this.appliedQueue.indexOf(cur);
+    if (idx >= 0) {
+      this.appliedQueue.splice(0, idx + 1);
+    } else {
+      // 外部改动（撤销 / 另一个编辑器 / Git 操作）：把全文推回 webview
+      this.appliedQueue.length = 0;
+      this.postDocText(cur);
+    }
+    this.scheduleStats();
+  }
+}
+
+/* --------------------------------------------------------------- 管理器 */
 
 class Manager {
-  static init(context) {
+  static init(extensionUri, context) {
+    Manager.extensionUri = extensionUri;
     Manager.context = context;
-    Manager.stats = computeStats('');
-    Manager.selection = null;
-    Manager.today = 0;
-    Manager.lastWords = null;
+    Manager.sessions = new Set();
+    Manager.active = null;
+
     Manager.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
     Manager.status.command = 'moge.showStats';
+    Manager.status.tooltip = '墨阁 · 字数统计';
     Manager.refreshStatus();
   }
 
-  static get config() {
-    return vscode.workspace.getConfiguration(SECTION);
-  }
-
-  /** 今日新增字数：按「文件 × 日期」记在全局状态里，只累计净增加 */
-  static addDaily(uri, delta) {
-    if (!delta || delta <= 0) return;
-    const key = `moge-daily:${todayKey()}:${uri.toString()}`;
-    const current = Number(Manager.context.globalState.get(key) || 0) + delta;
-    void Manager.context.globalState.update(key, current);
-    Manager.today = current;
-  }
-
-  static readDaily(uri) {
-    const key = `moge-daily:${todayKey()}:${uri.toString()}`;
-    Manager.today = Number(Manager.context.globalState.get(key) || 0);
-    return Manager.today;
-  }
-
-  /** 状态栏：字数 / 选区 / 今日进度 */
   static refreshStatus() {
     if (!Manager.status) return;
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) {
+    const s = Manager.active;
+    if (!s) {
       Manager.status.hide();
       return;
     }
-    const stats = Manager.stats;
-    const goal = Number(Manager.config.get('dailyGoal')) || 0;
+    const stats = s.stats || computeStats(s.document.getText());
+    const sel = s.selection;
+    const today = readDailyWords(Manager.context, s.document.uri);
+    const space = s.spaceRatio;
+    const indent = readSettings();
 
+    /* 正文：1,234 字（有选区时补一句「选 12」） */
     let text = `$(pencil) ${formatNumber(stats.words)} 字`;
-    if (Manager.selection && Manager.selection.words) {
-      text += ` · 选 ${formatNumber(Manager.selection.words)}`;
-    }
-    if (goal) {
-      const percent = Math.min(100, Math.round((Manager.today / goal) * 100));
-      text += ` · 今日 ${formatNumber(Manager.today)}/${formatNumber(goal)}`;
-      Manager.status.text = text;
-      Manager.status.backgroundColor =
-        Manager.today >= goal
-          ? new vscode.ThemeColor('statusBarItem.warningBackground')
-          : undefined;
-    } else {
-      Manager.status.text = text;
-      Manager.status.backgroundColor = undefined;
-    }
+    if (sel && sel.words) text += ` · 选 ${formatNumber(sel.words)}`;
+    Manager.status.text = text;
 
     const rows = [
-      `**${editor.document.fileName || ''}**`,
+      `**${s.document.fileName || ''}**`,
       '',
       `- 字数（净字）：${formatNumber(stats.words)}`,
       `- 字符数：${formatNumber(stats.chars)}`,
       `- 段落数：${formatNumber(stats.paragraphs)}`,
       `- 行数：${formatNumber(stats.lines)}`,
     ];
-    if (Manager.selection && Manager.selection.words) {
-      rows.push(`- 选中：${formatNumber(Manager.selection.words)} 字`);
+    if (sel && sel.words) {
+      rows.push(`- 选中：${formatNumber(sel.words)} 字 / ${formatNumber(sel.chars)} 字符`);
     }
-    if (Manager.today) rows.push(`- 今日新增：+${formatNumber(Manager.today)} 字`);
-    if (goal) rows.push(`- 每日目标：${formatNumber(goal)} 字（${Math.min(100, Math.round((Manager.today / goal) * 100))}%）`);
+    if (today) rows.push(`- 今日新增：+${formatNumber(today)} 字`);
+    if (space) rows.push(`- 空格宽度：${space} 个汉字`);
+    rows.push(`- 缩进：${indent.tabSize} ${indent.insertSpaces ? '空格' : '制表符'}`);
+    if (indent.followVSCodeIndent) rows.push('- 缩进设置：跟随 VS Code');
+
     Manager.status.tooltip = new vscode.MarkdownString(rows.join('\n'));
     Manager.status.show();
   }
 
-  /** 重新统计当前文件（内容变化时调用） */
-  static refreshStats() {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) {
-      Manager.stats = computeStats('');
-      Manager.refreshStatus();
-      return;
+  static dispose() {
+    if (Manager.status) {
+      Manager.status.dispose();
+      Manager.status = null;
     }
-    const stats = computeStats(editor.document.getText());
-    if (Manager.lastWords === null) {
-      Manager.lastWords = stats.words;
-    } else if (stats.words > Manager.lastWords) {
-      Manager.addDaily(editor.document.uri, stats.words - Manager.lastWords);
-    }
-    Manager.lastWords = stats.words;
-    Manager.stats = stats;
-    Manager.readDaily(editor.document.uri);
+  }
+}
+
+function currentThemeKind() {
+  const kind = vscode.window.activeColorTheme && vscode.window.activeColorTheme.kind;
+  // vscode.ColorThemeKind: Light = 1, Dark = 2, HighContrast = 3, HighContrastLight = 4
+  return kind === 1 ? 'light' : kind === 2 ? 'dark' : 'hc';
+}
+
+/* --------------------------------------------------------------- Provider */
+
+class MogeEditorProvider {
+  constructor(extensionUri) {
+    this.extensionUri = extensionUri;
+  }
+
+  async resolveCustomTextEditor(document, webviewPanel, _token) {
+    webviewPanel.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'media')],
+    };
+    webviewPanel.webview.html = editorHtml(webviewPanel.webview, this.extensionUri);
+
+    const session = new EditorSession(this.extensionUri, document, webviewPanel);
+    Manager.sessions.add(session);
+    Manager.active = session;
     Manager.refreshStatus();
-  }
 
-  static refreshSelection() {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor || editor.selection.isEmpty) {
-      Manager.selection = null;
-    } else {
-      const text = editor.document.getText(editor.selection);
-      Manager.selection = { words: CountWords.countNetWords(text), chars: text.length };
-    }
-    Manager.refreshStatus();
+    webviewPanel.onDidDispose(() => session.dispose());
   }
 }
 
-/* ---------------------------------------------------------- 写作排版 */
-
-/** 写一个语言级编辑器设置 */
-function setEditorValue(languageId, fullKey, value) {
-  const key = fullKey.startsWith('editor.') ? fullKey.slice('editor.'.length) : fullKey;
-  return vscode.workspace
-    .getConfiguration('editor', { languageId })
-    .update(key, value, vscode.ConfigurationTarget.Workspace);
-}
-
-/** 套用写作排版 */
-async function applyWritingProfile(languages) {
-  const profile = buildWritingProfile();
-  const langs = languages && languages.length ? languages : WRITING_LANGUAGES;
-  for (const lang of langs) {
-    for (const key of Object.keys(profile)) {
-      await setEditorValue(lang, key, profile[key]);
-    }
-  }
-}
-
-/** 撤销写作排版（把语言级覆盖删掉，回到 VS Code 自己的设置） */
-async function removeWritingProfile(languages) {
-  const profile = buildWritingProfile();
-  const langs = languages && languages.length ? languages : WRITING_LANGUAGES;
-  for (const lang of langs) {
-    for (const key of Object.keys(profile)) {
-      await setEditorValue(lang, key, undefined);
-    }
-  }
-}
-
-/** 这个语言是不是写作对象 */
-function isWritingLanguage(languageId) {
-  return WRITING_LANGUAGES.includes(languageId);
-}
-
-/* ------------------------------------------------------------ 打字机 */
-
-/** 打字机模式：让光标所在行停在视窗靠上位置 */
-function centerCursor(editor) {
-  if (!editor || !Manager.config.get('typewriter')) return;
-  const pos = editor.selection.active;
-  const visible = editor.visibleRanges[0];
-  if (!visible) return;
-  const visibleLines = visible.end.line - visible.start.line + 1;
-  const offset = Math.max(0, Math.round(visibleLines * 0.35));
-  const target = Math.max(visible.start.line, pos.line - offset);
-  editor.revealRange(
-    new vscode.Range(target, 1, target, 1),
-    vscode.TextEditorRevealType.AtTop
-  );
-}
-
-/* -------------------------------------------------------------- 命令 */
+/* ----------------------------------------------------------------- 命令 */
 
 function registerCommands() {
   const cmd = (id, fn) => vscode.commands.registerCommand(id, fn);
 
-  cmd('moge.applyWritingProfile', async () => {
-    await applyWritingProfile();
-    vscode.window.showInformationMessage(
-      '墨阁：已把写作排版套用到 .md / .txt（可在设置里逐项调整）。'
-    );
-  });
-
-  cmd('moge.removeWritingProfile', async () => {
-    await removeWritingProfile();
-    vscode.window.showInformationMessage('墨阁：已撤销 .md / .txt 的写作排版。');
+  cmd('moge.toggleJustify', async () => {
+    const cur = readSettings().justify;
+    await updateSetting('justify', !cur);
+    vscode.window.setStatusBarMessage(`墨阁：满行两端对齐 ${!cur ? '开' : '关'}`, 2000);
   });
 
   cmd('moge.toggleTypewriter', async () => {
-    const cur = Manager.config.get('typewriter') === true;
-    await Manager.config.update('typewriter', !cur, vscode.ConfigurationTarget.Global);
+    const cur = readSettings().typewriter;
+    await updateSetting('typewriter', !cur);
     vscode.window.setStatusBarMessage(`墨阁：打字机模式 ${!cur ? '开' : '关'}`, 2000);
-    if (!cur) {
-      const editor = vscode.window.activeTextEditor;
-      if (editor) centerCursor(editor);
-    }
   });
 
   cmd('moge.cycleTheme', async () => {
-    const order = ['auto', '墨阁白昼', '墨阁黑夜'];
-    const cur = Manager.config.get('theme') || 'auto';
+    const order = ['vscode', 'dark', 'light'];
+    const cur = readSettings().themeMode;
     const next = order[(order.indexOf(cur) + 1) % order.length];
-    await Manager.config.update('theme', next, vscode.ConfigurationTarget.Global);
-    await vscode.workspace
-      .getConfiguration('workbench')
-      .update(
-        'colorTheme',
-        next === 'auto' ? undefined : next,
-        vscode.ConfigurationTarget.Global
-      );
-    vscode.window.setStatusBarMessage(`墨阁：主题 ${next}`, 2000);
+    await updateSetting('theme.mode', next);
+    const label = { vscode: '跟随 VS Code', dark: '暗黑', light: '亮色' };
+    vscode.window.setStatusBarMessage(`墨阁：主题模式 ${label[next]}`, 2000);
+  });
+
+  cmd('moge.cyclePalette', async () => {
+    const order = ['moge', 'paper', 'ink', 'mono'];
+    const cur = readSettings().themePalette;
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    await updateSetting('theme.palette', next);
+    const label = { moge: '墨阁', paper: '羊皮纸', ink: '水墨', mono: '黑白' };
+    vscode.window.setStatusBarMessage(`墨阁：配色 ${label[next]}`, 2000);
   });
 
   cmd('moge.increaseFontSize', async () => {
-    const size = Number(Manager.config.get('fontSize')) || 16;
-    await Manager.config.update('fontSize', Math.min(32, size + 1), vscode.ConfigurationTarget.Global);
-    await applyWritingProfile();
+    const size = readSettings().fontSize;
+    await updateSetting('fontSize', Math.min(32, size + 1));
   });
 
   cmd('moge.decreaseFontSize', async () => {
-    const size = Number(Manager.config.get('fontSize')) || 16;
-    await Manager.config.update('fontSize', Math.max(12, size - 1), vscode.ConfigurationTarget.Global);
-    await applyWritingProfile();
-  });
-
-  cmd('moge.showStats', async () => {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) {
-      vscode.window.showInformationMessage('墨阁：当前没有打开的编辑器。');
-      return;
-    }
-    const stats = computeStats(editor.document.getText());
-    const goal = Number(Manager.config.get('dailyGoal')) || 0;
-    const rows = [
-      `**${editor.document.fileName || ''}**`,
-      '',
-      `- 字数（净字）：${formatNumber(stats.words)}`,
-      `- 字符数：${formatNumber(stats.chars)}`,
-      `- 段落数：${formatNumber(stats.paragraphs)}`,
-      `- 行数：${formatNumber(stats.lines)}`,
-    ];
-    if (Manager.selection && Manager.selection.words) {
-      rows.push(`- 选中：${formatNumber(Manager.selection.words)} 字`);
-    }
-    if (Manager.today) rows.push(`- 今日新增：+${formatNumber(Manager.today)} 字`);
-    if (goal) rows.push(`- 每日目标：${formatNumber(goal)} 字`);
-    rows.push('', '_口径：汉字逐字计 1，英文 / 数字按词计 1，标点与空白不计。_');
-    vscode.window.showInformationMessage(rows.join('\n'));
+    const size = readSettings().fontSize;
+    await updateSetting('fontSize', Math.max(12, size - 1));
   });
 
   cmd('moge.stripLeadingSpaces', async () => {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) {
-      vscode.window.showInformationMessage('墨阁：当前没有打开的编辑器。');
+    const session = Manager.active;
+    if (!session) {
+      vscode.window.showInformationMessage('墨阁：当前没有用墨阁编辑器打开的文件。');
       return;
     }
-    const doc = editor.document;
-    const eol = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+    const doc = session.document;
     const text = doc.getText();
+    const eol = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+    /* 去掉每行行首的空白（半角空格 / 制表符 / 全角空格） */
     const stripped = text
       .split(/\r\n|\r|\n/)
       .map((line) => line.replace(/^[ \t\u3000]+/, ''))
@@ -383,101 +580,98 @@ function registerCommands() {
       vscode.window.setStatusBarMessage('墨阁：没有需要清除的段首空格', 2500);
       return;
     }
-    const ok = await editor.edit((builder) => {
-      builder.replace(
-        new vscode.Range(doc.positionAt(0), doc.positionAt(text.length)),
-        stripped
-      );
-    });
+    const wsEdit = new vscode.WorkspaceEdit();
+    wsEdit.replace(
+      doc.uri,
+      new vscode.Range(doc.positionAt(0), doc.positionAt(text.length)),
+      stripped
+    );
+    const ok = await vscode.workspace.applyEdit(wsEdit);
     vscode.window.setStatusBarMessage(
       ok ? '墨阁：已清除段首空格' : '墨阁：清除段首空格失败',
       2500
     );
   });
 
-  cmd('moge.openSettings', async () => {
-    await vscode.commands.executeCommand('workbench.action.openSettings', 'moge');
+  cmd('moge.showStats', async () => {
+    const session = Manager.active;
+    if (!session) {
+      vscode.window.showInformationMessage('墨阁：当前没有用墨阁编辑器打开的文件。');
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      'moge.stats',
+      `墨阁 · 字数统计 — ${session.document.fileName || ''}`,
+      vscode.ViewColumn.Beside,
+      { enableScripts: false, retainContextWhenHidden: true }
+    );
+    const render = () => {
+      const stats = computeStats(session.document.getText());
+      panel.webview.html = statsHtml(
+        panel.webview,
+        Manager.extensionUri,
+        stats,
+        session.document.fileName,
+        session.selection
+      );
+    };
+    render();
+    const sub = vscode.workspace.onDidChangeTextDocument((e) => {
+      if (e.document === session.document) render();
+    });
+    panel.onDidDispose(() => sub.dispose());
+  });
+
+  cmd('moge.setDefaultEditor', async () => {
+    const cfg = vscode.workspace.getConfiguration('workbench');
+    const current = cfg.get('editorAssociations') || {};
+    const next = Object.assign({}, current, { '*.md': VIEW_TYPE, '*.txt': VIEW_TYPE });
+    await cfg.update('editorAssociations', next, vscode.ConfigurationTarget.Global);
+    vscode.window.showInformationMessage(
+      '墨阁：已把 .md / .txt 的默认编辑器设为「墨阁编辑器」。重新打开已打开的文件即可生效。'
+    );
   });
 }
 
-/* ------------------------------------------------------------ activate */
+/* --------------------------------------------------------------- activate */
 
 function activate(context) {
-  Manager.init(context);
-  registerCommands();
+  Manager.init(context.extensionUri, context);
 
-  /* 内容变化 → 重算字数 */
   context.subscriptions.push(
-    vscode.workspace.onDidChangeTextDocument((e) => {
-      const editor = vscode.window.activeTextEditor;
-      if (editor && e.document === editor.document) Manager.refreshStats();
+    vscode.window.registerCustomEditorProvider(VIEW_TYPE, new MogeEditorProvider(context.extensionUri), {
+      webviewOptions: { retainContextWhenHidden: true },
+      supportsMultipleEditorsPerDocument: true,
     })
   );
 
-  /* 切换编辑器 / 选区变化 → 更新状态栏、打字机 */
-  context.subscriptions.push(
-    vscode.window.onDidChangeActiveTextEditor(() => {
-      Manager.lastWords = null;
-      Manager.refreshStats();
-      Manager.refreshSelection();
-    })
-  );
-  context.subscriptions.push(
-    vscode.window.onDidChangeTextEditorSelection((e) => {
-      if (!e.textEditor) return;
-      Manager.refreshSelection();
-      centerCursor(e.textEditor);
-    })
-  );
-
-  /* 配置变了 → 字号 / 主题可能要跟着变 */
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration(SECTION)) Manager.refreshStatus();
+      if (!e.affectsConfiguration(SECTION)) return;
+      for (const s of Manager.sessions) s.postSettings();
     })
   );
 
-  /* 第一次打开 .md / .txt 时，问要不要套用写作排版 */
-  let prompted = false;
   context.subscriptions.push(
-    vscode.window.onDidChangeActiveTextEditor((editor) => {
-      if (prompted || !editor) return;
-      if (!isWritingLanguage(editor.document.languageId)) return;
-      if (Manager.config.get('writingProfile') !== true) return;
-      prompted = true;
-      vscode.window
-        .showInformationMessage(
-          '墨阁：要不要把 .md / .txt 调成写作向排版（自动换行不缩进、中文标点分词、不自动配对引号）？',
-          '应用',
-          '不用'
-        )
-        .then((choice) => {
-          if (choice === '应用') {
-            void applyWritingProfile();
-          } else if (choice === '不用') {
-            void Manager.config.update(
-              'writingProfile',
-              false,
-              vscode.ConfigurationTarget.Global
-            );
-          }
-        });
+    vscode.window.onDidChangeActiveColorTheme(() => {
+      for (const s of Manager.sessions) s.postSettings();
     })
   );
 
-  Manager.refreshStats();
+  context.subscriptions.push(vscode.window.onDidChangeTextEditorSelection(() => Manager.refreshStatus()));
+
+  registerCommands();
+
+  context.subscriptions.push({ dispose: () => Manager.dispose() });
 }
 
 function deactivate() {
-  if (Manager.status) {
-    Manager.status.dispose();
-    Manager.status = null;
-  }
+  Manager.dispose();
 }
 
 module.exports = {
   activate,
   deactivate,
   // 导出内部函数，便于离线自检
-  _internal: { computeStats, buildWritingProfile, formatNumber, WRITING_LANGUAGES },
+  _internal: { computeMinimalEdit, computeStats, readSettings, editorHtml },
 };
