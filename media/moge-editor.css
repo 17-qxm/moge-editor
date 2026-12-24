@@ -1,0 +1,152 @@
+/* 墨阁编辑器 · webview 外壳样式 */
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+.moge-host {
+  position: absolute;
+  inset: 0;
+}
+
+/* 居中正文列：定宽居中，左右边缘可拖拽 */
+.moge-frame {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 780px;
+  max-width: 100%;
+}
+
+.moge-editor-host {
+  position: absolute;
+  inset: 0;
+}
+
+/* 左右两条拖拽把手 */
+.moge-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  z-index: 15;
+  cursor: ew-resize;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+
+.moge-handle-left {
+  left: -5px;
+}
+
+.moge-handle-right {
+  right: -5px;
+}
+
+.moge-handle:hover {
+  background: var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.28));
+}
+
+.moge-resizing,
+.moge-resizing * {
+  cursor: ew-resize !important;
+  user-select: none !important;
+}
+
+/* 右上角的设置按钮 */
+.moge-toolbar {
+  position: absolute;
+  top: 5px;
+  right: 16px;
+  z-index: 20;
+}
+
+.moge-toolbar-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  /* 跟着 VS Code 主题走：浅色主题里是近黑，深色主题里是浅灰 */
+  color: var(--vscode-icon-foreground, #333333);
+  opacity: 0.75;
+  cursor: pointer;
+  transition: opacity 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+}
+
+.moge-toolbar:hover .moge-toolbar-btn,
+.moge-toolbar-btn:hover,
+.moge-toolbar-btn:focus-visible {
+  opacity: 1;
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.18));
+  border-color: var(--vscode-toolbar-hoverBorder, transparent);
+  outline: none;
+}
+
+.moge-toolbar-btn:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #0078d4);
+  outline-offset: 1px;
+}
+
+
+.moge-toolbar:hover .moge-toolbar-btn,
+.moge-toolbar-btn:hover,
+.moge-toolbar-btn:focus-visible {
+  opacity: 1;
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+  outline: none;
+}
+
+/* 字数统计面板 */
+body.moge-stats {
+  overflow: auto;
+  padding: 20px 24px;
+  font-family: var(--vscode-font-family);
+  color: var(--vscode-foreground);
+  background: var(--vscode-editor-background);
+}
+
+body.moge-stats h1 {
+  font-size: 1.1em;
+  font-weight: 600;
+  margin: 0 0 16px;
+  color: var(--vscode-foreground);
+}
+
+body.moge-stats table {
+  border-collapse: collapse;
+  min-width: 260px;
+}
+
+body.moge-stats th,
+body.moge-stats td {
+  text-align: left;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  font-weight: 400;
+}
+
+body.moge-stats th {
+  color: var(--vscode-descriptionForeground);
+}
+
+body.moge-stats td {
+  font-variant-numeric: tabular-nums;
+}
+
+body.moge-stats .moge-stats-hint {
+  margin-top: 16px;
+  font-size: 0.9em;
+  color: var(--vscode-descriptionForeground);
+}

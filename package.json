@@ -1,0 +1,344 @@
+{
+  "name": "moge-editor",
+  "displayName": "墨阁编辑器",
+  "description": "给 .txt / .md 用的写作向编辑器：打过补丁的 Monaco，原生满行两端对齐、中文排版调校、打字机模式。",
+  "version": "0.1.0",
+  "publisher": "moge",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "写作",
+    "长文本",
+    "中文",
+    "两端对齐",
+    "monaco"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "moge.editor",
+        "displayName": "墨阁编辑器",
+        "priority": "option",
+        "selector": [
+          {
+            "filenamePattern": "*.md"
+          },
+          {
+            "filenamePattern": "*.txt"
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "moge.toggleJustify",
+        "title": "切换满行两端对齐",
+        "category": "墨阁"
+      },
+      {
+        "command": "moge.toggleTypewriter",
+        "title": "切换打字机模式",
+        "category": "墨阁"
+      },
+      {
+        "command": "moge.cycleTheme",
+        "title": "切换编辑器明暗模式（跟随 VS Code / 暗黑 / 亮色）",
+        "category": "墨阁"
+      },
+      {
+        "command": "moge.cyclePalette",
+        "title": "切换编辑器配色（墨阁 / 羊皮纸 / 水墨 / 黑白）",
+        "category": "墨阁"
+      },
+      {
+        "command": "moge.increaseFontSize",
+        "title": "放大字号",
+        "category": "墨阁"
+      },
+      {
+        "command": "moge.decreaseFontSize",
+        "title": "缩小字号",
+        "category": "墨阁"
+      },
+      {
+        "command": "moge.stripLeadingSpaces",
+        "title": "清除段首空格",
+        "category": "墨阁"
+      },
+      {
+        "command": "moge.showStats",
+        "title": "查看字数统计",
+        "category": "墨阁"
+      },
+      {
+        "command": "moge.setDefaultEditor",
+        "title": "把 .md / .txt 的默认编辑器设为墨阁",
+        "category": "墨阁"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "moge.toggleJustify",
+        "key": "ctrl+alt+j",
+        "mac": "cmd+alt+j"
+      },
+      {
+        "command": "moge.toggleTypewriter",
+        "key": "ctrl+alt+t",
+        "mac": "cmd+alt+t"
+      }
+    ],
+    "configuration": {
+      "title": "墨阁编辑器",
+      "properties": {
+        "moge.justify": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "**满行两端对齐**（只有打过补丁的 Monaco 认识这个开关）：除段落末行外，每一行都被拉伸到右边界齐平。"
+        },
+        "moge.fontFamily": {
+          "type": "string",
+          "enum": [
+            "serif",
+            "sans"
+          ],
+          "enumDescriptions": [
+            "衬线（宋体 / 思源宋体）",
+            "无衬线（苹方 / 微软雅黑）"
+          ],
+          "default": "serif",
+          "description": "正文字体。"
+        },
+        "moge.fontSize": {
+          "type": "number",
+          "default": 16,
+          "minimum": 12,
+          "maximum": 32,
+          "description": "正文字号（px）。"
+        },
+        "moge.lineHeight": {
+          "type": "number",
+          "default": 1.85,
+          "minimum": 1.2,
+          "maximum": 2.6,
+          "description": "行高倍数（字号 × 倍数 = 实际行高）。"
+        },
+        "moge.indentChars": {
+          "type": "integer",
+          "enum": [
+            0,
+            2,
+            4
+          ],
+          "default": 0,
+          "deprecationMessage": "段首缩进（只影响显示）已移除，请用 moge.tabSize / moge.insertSpaces 配置原生缩进。",
+          "markdownDescription": "（已废弃）段首缩进字数。改用 `moge.tabSize` 与 `moge.insertSpaces`。"
+        },
+        "moge.typewriter": {
+          "type": "boolean",
+          "default": false,
+          "description": "打字机模式：光标所在行始终停在视窗靠上位置。"
+        },
+        "moge.theme.mode": {
+          "type": "string",
+          "enum": [
+            "vscode",
+            "dark",
+            "light"
+          ],
+          "enumDescriptions": [
+            "跟随 VS Code 当前主题的明暗",
+            "强制暗黑",
+            "强制亮色"
+          ],
+          "default": "vscode",
+          "description": "编辑器明暗模式（独立于 VS Code 的主题）。"
+        },
+        "moge.theme.palette": {
+          "type": "string",
+          "enum": [
+            "moge",
+            "paper",
+            "ink",
+            "mono"
+          ],
+          "enumDescriptions": [
+            "墨阁：纯白 / 纯黑",
+            "羊皮纸：暖白 / 深褐",
+            "水墨：中性高对比",
+            "黑白：极简"
+          ],
+          "default": "moge",
+          "description": "编辑器配色预设。"
+        },
+        "moge.theme.background": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "背景色（留空 = 用配色预设）。例：`#f7f2e7`"
+        },
+        "moge.theme.foreground": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "文字色（留空 = 用配色预设）。"
+        },
+        "moge.theme.cursor": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "光标色（留空 = 用配色预设）。"
+        },
+        "moge.theme.selection": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "选区底色（留空 = 用配色预设）。"
+        },
+        "moge.theme.lineHighlight": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "当前行高亮底色（留空 = 用配色预设）。"
+        },
+        "moge.theme.gutter": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "行号色（留空 = 用配色预设）。"
+        },
+        "moge.theme.whitespace": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "空白字符色（留空 = 用配色预设）。"
+        },
+        "moge.theme.widgetBackground": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "浮层（查找 / 悬浮提示）底色（留空 = 用配色预设）。"
+        },
+        "moge.theme.widgetBorder": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "浮层边框色（留空 = 用配色预设）。"
+        },
+        "moge.language": {
+          "type": "string",
+          "enum": [
+            "plaintext",
+            "markdown"
+          ],
+          "default": "plaintext",
+          "description": "Monaco 语言模式。markdown 模式不带语言服务（打包时已裁掉），只是换个高亮。"
+        },
+        "moge.wordWrap": {
+          "type": "boolean",
+          "default": true,
+          "description": "自动换行（关掉后是长行滚动）。"
+        },
+        "moge.wordBreak": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "keepAll"
+          ],
+          "default": "normal",
+          "description": "中文断行：normal 允许在词内断行，keepAll 不在词内断行。"
+        },
+        "moge.tabSize": {
+          "type": "integer",
+          "enum": [
+            2,
+            4,
+            8
+          ],
+          "default": 4,
+          "description": "缩进宽度（Tab 键 / 自动缩进用多少个空格）。"
+        },
+        "moge.followVSCodeIndent": {
+          "type": "boolean",
+          "default": true,
+          "description": "缩进跟随 VS Code 自己的 editor.tabSize / editor.insertSpaces / editor.detectIndentation（关掉则用下面这几项）。"
+        },
+        "moge.insertSpaces": {
+          "type": "boolean",
+          "default": true,
+          "description": "按 Tab 键时插入空格（关掉就是插入制表符）。"
+        },
+        "moge.detectIndentation": {
+          "type": "boolean",
+          "default": false,
+          "description": "自动探测文件里已有的缩进方式（开着会覆盖上面的缩进设置）。"
+        },
+        "moge.spaceWidth": {
+          "type": "string",
+          "enum": [
+            "half",
+            "latin"
+          ],
+          "enumDescriptions": [
+            "半角空格（0.5 个汉字宽）—— 中文排版习惯",
+            "跟随拉丁字体的空格宽度（更窄）"
+          ],
+          "default": "half",
+          "description": "一个空格有多大。"
+        },
+        "moge.showWhitespace": {
+          "type": "string",
+          "enum": [
+            "none",
+            "selection",
+            "all"
+          ],
+          "default": "selection",
+          "description": "空白字符显示方式。"
+        },
+        "moge.guides": {
+          "type": "boolean",
+          "default": false,
+          "description": "显示缩进参考线。"
+        },
+        "moge.columnSelection": {
+          "type": "boolean",
+          "default": false,
+          "description": "允许列选择（Alt + 拖拽）。"
+        },
+        "moge.bracketPairColorization": {
+          "type": "boolean",
+          "default": false,
+          "description": "括号配色。"
+        },
+        "moge.trimAutoWhitespace": {
+          "type": "boolean",
+          "default": true,
+          "description": "保存时清理行尾空格。"
+        },
+        "moge.insertFinalNewline": {
+          "type": "boolean",
+          "default": false,
+          "description": "文件末尾补一个空行。"
+        },
+        "moge.contentWidth": {
+          "type": "number",
+          "default": 780,
+          "minimum": 0,
+          "maximum": 1240,
+          "description": "正文列宽度（px）。正文列居中显示，左右边缘可以拖拽调整；0 = 满宽铺满。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "sync": "node scripts/sync-assets.js",
+    "build:monaco": "node scripts/monaco-patch.js && node scripts/monaco-build.js",
+    "verify": "node test/verify.js",
+    "check:webview": "node scripts/run-electron-check.js",
+    "package": "npm run sync && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.28.2",
+    "monaco-editor": "^0.58.0"
+  }
+}

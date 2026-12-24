@@ -1,0 +1,242 @@
+'use strict';
+
+/**
+ * harness.js —— 模拟 webview 的测试页面（浏览器检查与 Electron 检查共用）。
+ *
+ * 页面刻意跟 VS Code 的 webview 保持一致：
+ *   · 同样的 ESM 模块脚本（media/moge-editor.js）
+ *   · 同样的 acquireVsCodeApi 桩
+ *   · 同样的 init 消息
+ * 这样在浏览器里量到的 DOM，跟 VS Code 里看到的就是同一套东西。
+ */
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.ttf': 'font/ttf',
+  '.woff': 'font/woff',
+  '.svg': 'image/svg+xml',
+};
+
+/** 用来触发折行的长段落（和真实稿件一样：段落之间空一行） */
+const SAMPLE = [
+  '雾从江面上浮起来的时候，船老大正把最后一卷缆绳收进舱里，灯焰在风里歪向一边，照亮一排湿漉漉的舷窗。',
+  '',
+  '「还走吗？」有人问。',
+  '',
+  '他没有回答，只是把煤油灯举高了些；从这里往南，是没有航线的江面，江水把一切都推向下游，只有记忆逆流而上。',
+].join('\n');
+
+const SETTINGS = {
+  justify: true,
+  fontFamily: 'serif',
+  fontSize: 16,
+  lineHeight: 1.85,
+  indentChars: 0,
+  tabSize: 4,
+  insertSpaces: true,
+  detectIndentation: false,
+  followVSCodeIndent: false,
+  spaceWidth: process.env.MOGE_SPACE_WIDTH || 'half',
+  typewriter: false,
+  themeMode: process.env.MOGE_THEME_MODE || 'vscode',
+  themePalette: process.env.MOGE_THEME_PALETTE || 'moge',
+  themeColors: process.env.MOGE_THEME_BG ? { bg: process.env.MOGE_THEME_BG } : {},
+  language: 'plaintext',
+  wordWrap: true,
+  wordBreak: 'normal',
+  showWhitespace: 'selection',
+  guides: false,
+  columnSelection: false,
+  bracketPairColorization: false,
+  trimAutoWhitespace: true,
+  insertFinalNewline: false,
+  contentWidth: 780,
+};
+
+const HARNESS_HTML = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' blob:;" />
+<link rel="stylesheet" href="/media/monaco/monaco.esm.css" />
+<link rel="stylesheet" href="/media/moge-editor.css" />
+<title>墨阁编辑器 · 模拟 webview</title>
+</head>
+<body>
+<div id="moge-host" class="moge-host"></div>
+<script>
+  window.__messages = [];
+  window.__consoleErrors = [];
+  window.acquireVsCodeApi = function () {
+    return {
+      postMessage: function (msg) { window.__messages.push(msg); },
+      getState: function () { return {}; },
+      setState: function () {},
+    };
+  };
+  window.addEventListener('error', function (e) { window.__consoleErrors.push(String(e.message)); });
+</script>
+<script src="/media/count-words.js"></script>
+<script type="module" src="/media/moge-editor.js"></script>
+<script>
+  window.addEventListener('load', function () {
+    setTimeout(function () {
+      window.postMessage({
+        type: 'init',
+        text: ${JSON.stringify(SAMPLE)},
+        eol: 1,
+        themeKind: ${JSON.stringify(process.env.MOGE_THEME_KIND || 'light')},
+        settings: ${JSON.stringify(SETTINGS)},
+      }, '*');
+    }, 200);
+  });
+</script>
+</body>
+</html>`;
+
+/** 起一个静态服务：把扩展目录当根，页面从 /__harness 取 */
+function startServer(extRoot) {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/__harness') {
+        res.writeHead(200, { 'Content-Type': MIME['.html'] });
+        res.end(HARNESS_HTML);
+        return;
+      }
+      const file = path.join(extRoot, url.pathname.replace(/^\/+/, ''));
+      if (!file.startsWith(extRoot) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+        res.writeHead(404);
+        res.end('not found');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+      fs.createReadStream(file).pipe(res);
+    });
+    server.listen(0, '127.0.0.1', () => resolve(server));
+  });
+}
+
+/** 在页面里跑的测量脚本 */
+const MEASURE = `(() => {
+  const lines = Array.from(document.querySelectorAll('.monaco-editor .view-line'));
+  const info = lines.map((el) => {
+    const cs = getComputedStyle(el);
+    const rects = Array.from(el.querySelectorAll('span')).map((s) => s.getBoundingClientRect());
+    const right = rects.length ? Math.max(...rects.map((r) => r.right)) : 0;
+    return {
+      text: (el.textContent || '').slice(0, 12),
+      letterSpacing: cs.letterSpacing,
+      width: Math.round(el.getBoundingClientRect().width),
+      contentRight: Math.round(right),
+    };
+  });
+  const editorEl = document.querySelector('.monaco-editor');
+  const wrap = document.querySelector('.monaco-editor .view-lines');
+  const msgs = window.__messages || [];
+  return {
+    lineCount: lines.length,
+    lines: info,
+    editorWidth: editorEl ? Math.round(editorEl.getBoundingClientRect().width) : 0,
+    contentWidth: wrap ? Math.round(wrap.getBoundingClientRect().width) : 0,
+    fontFamily: lines.length ? getComputedStyle(lines[0]).fontFamily : '',
+    lineHeight: lines.length ? getComputedStyle(lines[0]).lineHeight : '',
+    indentDecorations: document.querySelectorAll('.moge-paragraph-indent').length,
+    messages: msgs.map((m) => m.type),
+    stats: msgs.filter((m) => m.type === 'stats').map((m) => m.stats),
+    pageErrors: window.__consoleErrors || [],
+    /* getOption 只认选项对象 / 数字 id，配置项要问 getRawOptions */
+    justifyOption: window.__mogeEditor ? window.__mogeEditor.getRawOptions().justifyWrappedLines : null,
+    settingsButton: !!document.querySelector('.moge-toolbar-btn'),
+    /* 段首缩进（注入文本那套）应该已经没了 */
+    fakeIndentDecorations: document.querySelectorAll('.moge-paragraph-indent').length,
+    /* 原生缩进设置 */
+    indent: (() => {
+      const ed = window.__mogeEditor;
+      if (!ed) return null;
+      const raw = ed.getRawOptions();
+      const m = ed.getModel();
+      return {
+        tabSize: raw.tabSize,
+        insertSpaces: raw.insertSpaces,
+        modelTabSize: m ? m.getOptions().tabSize : null,
+        modelInsertSpaces: m ? m.getOptions().insertSpaces : null,
+      };
+    })(),
+    /* 实测：一个空格等于几个汉字宽（量真实渲染宽度） */
+    spaceRatio: (() => {
+      const line = document.querySelector('.monaco-editor .view-line');
+      const host = document.querySelector('.moge-editor-host');
+      if (!line || !host) return null;
+      const cs = getComputedStyle(line);
+      const probe = document.createElement('span');
+      probe.style.cssText =
+        'position:absolute;left:-9999px;top:0;visibility:hidden;white-space:pre;' +
+        'font-family:' + cs.fontFamily + ';font-size:' + cs.fontSize + ';';
+      host.appendChild(probe);
+      probe.textContent = '中';
+      const cjk = probe.getBoundingClientRect().width;
+      probe.textContent = ' ';
+      const sp = probe.getBoundingClientRect().width;
+      probe.remove();
+      return cjk ? Math.round((sp / cjk) * 100) / 100 : null;
+    })(),
+    editorBg: (() => {
+      const el = document.querySelector('.monaco-editor');
+      return el ? getComputedStyle(el).backgroundColor : null;
+    })(),
+  };
+})()`;
+
+/** 在页面里模拟一次输入 */
+const PROBE = `(() => {
+  const editor = window.__mogeEditor;
+  if (!editor) return null;
+  editor.executeEdits('probe', [{ range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, text: '测试' }]);
+  const msgs = window.__messages || [];
+  const edits = msgs.filter((m) => m.type === 'edit');
+  return edits.length ? edits[edits.length - 1].text : null;
+})()`;
+
+/** 点一下左上角的设置按钮 */
+const PROBE_SETTINGS = `(() => {
+  const btn = document.querySelector('.moge-toolbar-btn');
+  if (!btn) return null;
+  btn.click();
+  const msgs = window.__messages || [];
+  return msgs.length ? msgs[msgs.length - 1].type : null;
+})()`;
+
+/** 拖右边的把手，把正文列拉宽 120px */
+const PROBE_DRAG = `(() => {
+  const handle = document.querySelector('.moge-handle-right');
+  const frame = document.querySelector('.moge-frame');
+  if (!handle || !frame) return null;
+  const before = frame.getBoundingClientRect().width;
+  const r = handle.getBoundingClientRect();
+  const x = r.x + r.width / 2;
+  const y = r.y + 120;
+  handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x, clientY: y }));
+  window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x + 120, clientY: y }));
+  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x + 120, clientY: y }));
+  return { before: Math.round(before), after: Math.round(frame.getBoundingClientRect().width) };
+})()`;
+
+module.exports = {
+  SAMPLE,
+  SETTINGS,
+  HARNESS_HTML,
+  startServer,
+  MEASURE,
+  PROBE,
+  PROBE_SETTINGS,
+  PROBE_DRAG,
+};
