@@ -439,6 +439,8 @@ const PROBE_CODEBLOCK = `(async () => {
     radius: first ? getComputedStyle(first).borderTopLeftRadius : null,
     font: span ? getComputedStyle(span).fontFamily.slice(0, 30) : null,
     bg: first ? getComputedStyle(first).backgroundColor : null,
+    syn: document.querySelectorAll('.monaco-editor .moge-md-syn').length,
+    langLabel: document.querySelector('.moge-md-codeblock-lang') ? document.querySelector('.moge-md-codeblock-lang').textContent : null,
   };
 })()`;
 
@@ -451,6 +453,23 @@ const PROBE_EDITLOGIC = `(() => {
   if (!a) return null;
   a.run();
   return { text: m.getValue(), column: e.getPosition().column, links: e.getRawOptions().links };
+})()`;
+
+/** markdown 渲染后，满行两端对齐仍在（跨行段落左右齐边） */
+const PROBE_JUSTIFY_MD = `(async () => {
+  const e = window.__mogeEditor; const m = e.getModel();
+  m.setValue('这一段**加粗的中文**文字用来测试，在 Markdown 渲染之后两端对齐还能不能好好工作，我们再多写很多很多字来确保这一行会折到第二行，继续补字继续补字直到超过一行为止。');
+  window.__mogeRefreshMarkdown(); e.layout();
+  await new Promise((r) => setTimeout(r, 600));
+  const lines = [...document.querySelectorAll('.monaco-editor .view-line')].map((l) => {
+    const sp = [...l.querySelectorAll('span')].map((s) => s.getBoundingClientRect());
+    return {
+      ls: getComputedStyle(l).letterSpacing,
+      right: Math.round(Math.max(...sp.map((r) => r.right))),
+    };
+  });
+  const just = lines.filter((x) => parseFloat(x.ls) > 0);
+  return { total: lines.length, just: just.length, rights: just.map((x) => x.right) };
 })()`;
 
 module.exports = {
@@ -475,4 +494,5 @@ module.exports = {
   PROBE_TYPEWRITER,
   PROBE_CODEBLOCK,
   PROBE_EDITLOGIC,
+  PROBE_JUSTIFY_MD,
 };

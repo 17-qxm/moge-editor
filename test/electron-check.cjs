@@ -16,7 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow } = require('electron');
-const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ, PROBE_TYPEWRITER, PROBE_CODEBLOCK, PROBE_EDITLOGIC } = require('./harness.js');
+const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ, PROBE_TYPEWRITER, PROBE_CODEBLOCK, PROBE_EDITLOGIC, PROBE_JUSTIFY_MD } = require('./harness.js');
 
 /** #rrggbb -> rgb(r, g, b) */
 function hexToRgb(hex) {
@@ -258,6 +258,8 @@ app.whenReady().then(async () => {
         if (!cb.hasFirst || !cb.hasLast) fail('代码块缺首/尾圆角行: ' + JSON.stringify(cb));
         if (!cb.radius || cb.radius === '0px') fail('代码块首行没有圆角: ' + JSON.stringify(cb));
         if (!/Consolas|monospace/i.test(cb.font || '')) fail('代码块没有等宽字体: ' + JSON.stringify(cb));
+        if (!cb.syn) fail('代码块没有语法高亮 token: ' + JSON.stringify(cb));
+        if (cb.langLabel !== 'js') fail('代码块没有显示语言标签: ' + JSON.stringify(cb));
       }
 
       /* 编辑逻辑：打一个反引号 → 自动补成一对（光标在中间）；links 打开 */
@@ -275,6 +277,13 @@ app.whenReady().then(async () => {
         " return { contentLeft: li.contentLeft, diff: Math.round((fr.left + li.contentLeft + fr.right) / 2 - window.innerWidth / 2) }; })()"
       );
       if (Math.abs(gutter.diff) > 2) fail('文字区没有对中（行号未剔除）: ' + JSON.stringify(gutter));
+
+      /* markdown 渲染后，满行两端对齐仍然生效（被拉伸的行右边缘齐平） */
+      const jm = await win.webContents.executeJavaScript(PROBE_JUSTIFY_MD);
+      if (!jm || jm.just < 2) fail('markdown 渲染后没有两端对齐: ' + JSON.stringify(jm));
+      else if (Math.max(...jm.rights) - Math.min(...jm.rights) > 2) {
+        fail('markdown 渲染后两端对齐没对齐: ' + JSON.stringify(jm));
+      }
 
       await win.webContents.executeJavaScript(PROBE_MARKDOWN_SET);
       await new Promise((r) => setTimeout(r, 300));

@@ -116,6 +116,29 @@ async function main() {
     minify: true,
   });
 
+  // 2.5) 语言定义（VS Code 自带的语法高亮数据：Monarch tokenizer + 语言配置）
+  //      只挑常用的一批，避免把 90 种语言全都塞进来。
+  const LANG_IDS = [
+    'javascript', 'typescript', 'css', 'scss', 'less', 'html', 'xml',
+    'python', 'shell', 'powershell', 'bat', 'cpp', 'csharp', 'java',
+    'go', 'rust', 'yaml', 'sql', 'php', 'ruby', 'lua', 'dockerfile', 'ini',
+  ];
+  const langDefDir = path.join(ROOT, 'node_modules', 'monaco-editor', 'esm', 'vs', 'languages', 'definitions');
+  if (fs.existsSync(langDefDir)) {
+    const lines = LANG_IDS.map(
+      (id) => `export { conf as ${id}_conf, language as ${id}_lang } from './${id}/${id}.js';`
+    );
+    lines.push(`export const languageIds = ${JSON.stringify(LANG_IDS)};`);
+    await esbuild.build({
+      ...common,
+      stdin: { contents: lines.join('\n'), resolveDir: langDefDir, loader: 'js' },
+      outfile: path.join(OUT, 'monaco-langs.js'),
+      minify: true,
+    });
+  } else {
+    console.warn('⚠ 没有 monaco-editor 的语言定义，跳过 monaco-langs.js 构建');
+  }
+
   // CSS 名字归一
   const css = path.join(OUT, 'monaco.esm.css');
   if (!fs.existsSync(css)) {

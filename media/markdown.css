@@ -160,3 +160,39 @@
   color: var(--vscode-textLink-foreground, #3794ff);
   font-style: italic;
 }
+
+/* 代码块语言标签（围栏行上，显示成一个小徽标） */
+.monaco-editor .moge-md-codeblock-lang {
+  font-size: 10px;
+  line-height: inherit;
+  letter-spacing: 0.02em;
+  opacity: 0.65;
+  font-family: var(--vscode-editor-font-family, Consolas, 'Courier New', monospace);
+  padding: 0 4px;
+  margin-right: 4px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  border-radius: 4px;
+  vertical-align: 1px;
+}
+
+/* 代码块语法高亮（Monarch token 类型 → 颜色；VS Code 浅色主题的一套） */
+.monaco-editor .moge-md-syn-keyword { color: #0451a5; }
+.monaco-editor .moge-md-syn-string { color: #a31515; }
+.monaco-editor .moge-md-syn-comment { color: #008000; font-style: italic; }
+.monaco-editor .moge-md-syn-number { color: #098658; }
+.monaco-editor .moge-md-syn-type { color: #267f99; }
+.monaco-editor .moge-md-syn-tag { color: #800000; }
+.monaco-editor .moge-md-syn-attribute { color: #0451a5; }
+.monaco-editor .moge-md-syn-annotation { color: #6f42c1; }
+.monaco-editor .moge-md-syn-regexp { color: #811f3f; }
+
+/* 深色主题：换一套 VS Code 深色主题的 token 颜色 */
+html[data-moge-dark] .monaco-editor .moge-md-syn-keyword { color: #569cd6; }
+html[data-moge-dark] .monaco-editor .moge-md-syn-string { color: #ce9178; }
+html[data-moge-dark] .monaco-editor .moge-md-syn-comment { color: #6a9955; }
+html[data-moge-dark] .monaco-editor .moge-md-syn-number { color: #b5cea8; }
+html[data-moge-dark] .monaco-editor .moge-md-syn-type { color: #4ec9b0; }
+html[data-moge-dark] .monaco-editor .moge-md-syn-tag { color: #569cd6; }
+html[data-moge-dark] .monaco-editor .moge-md-syn-attribute { color: #9cdcfe; }
+html[data-moge-dark] .monaco-editor .moge-md-syn-annotation { color: #c586c0; }
+html[data-moge-dark] .monaco-editor .moge-md-syn-regexp { color: #d16969; }

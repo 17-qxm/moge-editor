@@ -113,6 +113,36 @@ globalThis.MonacoEnvironment = {
  * 兜底值与 Monaco 源码一致：LF = 0，CRLF = 1。
  */
 const EOL_SEQ = (monaco.editor && monaco.editor.EndOfLineSequence) || { LF: 0, CRLF: 1 };
+/* 调试 / 自检用的把手：拿 Monaco 的 tokenize */
+globalThis.__mogeTokenize = (text, langId) => monaco.editor.tokenize(text, langId);
+
+/* VS Code 自带的语言定义（Monarch 语法高亮数据）—— 可选加载，失败不影响编辑器 */
+let codeLangs = null;
+try {
+  codeLangs = await import('./monaco/monaco-langs.js');
+} catch (_) {
+  codeLangs = null;
+}
+
+let codeLanguagesRegistered = false;
+
+/** 把内置的语言定义注册进 Monaco（只注册我们打包了的那一批） */
+function registerCodeLanguages() {
+  if (codeLanguagesRegistered || !codeLangs) return;
+  codeLanguagesRegistered = true;
+  for (const id of codeLangs.languageIds || []) {
+    const conf = codeLangs[id + '_conf'];
+    const lang = codeLangs[id + '_lang'];
+    if (!conf || !lang) continue;
+    try {
+      monaco.languages.register({ id });
+      monaco.languages.setLanguageConfiguration(id, conf);
+      monaco.languages.setMonarchTokensProvider(id, lang);
+    } catch (_) {
+      /* 单个语言失败不影响别的 */
+    }
+  }
+}
 
 /* ---------------------------------------------------------------- 主题 */
 
@@ -340,6 +370,16 @@ function applyTheme() {
     colors: map,
   });
   monaco.editor.setTheme('moge-user');
+  /* 给 CSS 用：深色主题要换一套代码高亮颜色 */
+  try {
+    if (isDarkColor(map['editor.background'] || '#ffffff')) {
+      document.documentElement.setAttribute('data-moge-dark', '1');
+    } else {
+      document.documentElement.removeAttribute('data-moge-dark');
+    }
+  } catch (_) {
+    /* 忽略 */
+  }
 }
 
 /* ------------------------------------------------------------- 编辑器选项 */
@@ -581,6 +621,7 @@ function refreshMarkdown() {
   try {
     if (!settings || settings.markdown === false) {
       view.applyMarkdown(editor, model, { blocks: [], inlines: [] }, { fontSize: effectiveFontSize(), lineHeight: 24 });
+      applyCodeHighlight(null);
       return;
     }
     const text = model.getValue();
@@ -596,6 +637,7 @@ function refreshMarkdown() {
       caretOffset,
     });
     markdownScan = scan;
+    applyCodeHighlight(scan);
   } catch (e) {
     /* 渲染失败不影响编辑 */
     console.warn('[moge] markdown 渲染失败：', e);
@@ -622,6 +664,100 @@ function visibleText(text, scan) {
     pos = to;
   }
   return out + text.slice(pos);
+}
+
+/* ------------------------------------------------------- 代码块语法高亮 */
+
+/* 围栏里写的语言名 → Monaco 语言 id（我们打包了的那批） */
+const CODE_LANG_ALIAS = {
+  js: 'javascript', javascript: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
+  ts: 'typescript', typescript: 'typescript', tsx: 'typescript',
+  py: 'python', python: 'python', py3: 'python',
+  sh: 'shell', bash: 'shell', zsh: 'shell', shell: 'shell',
+  ps1: 'powershell', powershell: 'powershell',
+  bat: 'bat', cmd: 'bat', batch: 'bat',
+  c: 'cpp', 'c++': 'cpp', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', h: 'cpp', hpp: 'cpp',
+  cs: 'csharp', csharp: 'csharp', 'c#': 'csharp',
+  java: 'java', go: 'go', golang: 'go', rs: 'rust', rust: 'rust',
+  yml: 'yaml', yaml: 'yaml', sql: 'sql', mysql: 'sql', pgsql: 'sql',
+  php: 'php', rb: 'ruby', ruby: 'ruby', lua: 'lua', dockerfile: 'dockerfile', docker: 'dockerfile',
+  ini: 'ini', toml: 'ini', conf: 'ini', css: 'css', scss: 'scss', less: 'less',
+  html: 'html', htm: 'html', xml: 'xml', svg: 'xml', vue: 'html',
+};
+
+let codeHighlightIds = [];
+
+function resolveCodeLang(info) {
+  if (!info) return null;
+  const first = String(info).trim().split(/\s+/)[0].toLowerCase();
+  const id = CODE_LANG_ALIAS[first] || first;
+  if (!codeLangs) return null;
+  if (!(codeLangs.languageIds || []).includes(id)) return null;
+  return id;
+}
+
+/**
+ * 代码块语法高亮：用 Monaco 的 tokenize + Monarch 语言定义，
+ * 把每个 token 的范围加一个 `moge-md-syn-<类型>` 的 inline class（颜色在 markdown.css）。
+ */
+function applyCodeHighlight(scan) {
+  if (!model || !editor) return;
+  let decos = [];
+  let synSeq = 0;
+  try {
+    if (scan && Array.isArray(scan.blocks)) {
+      for (const b of scan.blocks) {
+        if (!b || b.type !== 'code') continue;
+        const lang = resolveCodeLang(b.info);
+        if (!lang) continue;
+        const lastLine = model.getPositionAt(Math.min(b.end, model.getValueLength())).lineNumber;
+        /* 只 tokenize 围栏里的正文行 —— 围栏（```js）要是也放进去，JS 会把 ``` 当模板字符串开头 */
+        let fromLn = b.line;
+        let toLn = lastLine;
+        if (/^\s*(```|~~~)/.test(model.getLineContent(fromLn))) fromLn++;
+        if (toLn >= fromLn && /^\s*(```|~~~)/.test(model.getLineContent(toLn))) toLn--;
+        if (toLn < fromLn) continue;
+        const texts = [];
+        for (let ln = fromLn; ln <= toLn; ln++) texts.push(model.getLineContent(ln));
+        const toks = monaco.editor.tokenize(texts.join('\n'), lang);
+        for (let k = 0; k < texts.length; k++) {
+          const lineText = texts[k];
+          const arr = toks[k] || [];
+          const ln = fromLn + k;
+          for (let i = 0; i < arr.length; i++) {
+            const from = arr[i].offset;
+            const to = i + 1 < arr.length ? arr[i + 1].offset : lineText.length;
+            const type = String(arr[i].type || '').split('.')[0];
+            if (!type || from >= to) continue;
+            if (type === 'source' || type === '') continue;
+            decos.push({
+              range: {
+                startLineNumber: ln,
+                startColumn: from + 1,
+                endLineNumber: ln,
+                endColumn: to + 1,
+              },
+              options: {
+                inlineClassName: 'moge-md-syn moge-md-syn-' + type,
+                inlineClassNameAffectsLetterSpacing: false,
+                /* description 要唯一（markdown-view 的 describe 也是这么干的） */
+                description: 'moge-md-syn-' + type + '#' + synSeq++,
+              },
+            });
+          }
+        }
+      }
+    }
+  } catch (e) {
+    globalThis.__mogeSynErr = String((e && e.stack) || e);
+    decos = [];
+  }
+  try {
+    codeHighlightIds = model.deltaDecorations(codeHighlightIds, decos) || [];
+    globalThis.__mogeSynN = decos.length;
+  } catch (_) {
+    codeHighlightIds = [];
+  }
 }
 
 /* ---------------------------------------------------------- Markdown 链接 */
@@ -1286,6 +1422,7 @@ function createEditor(text, eol) {
   registerTabAction();
   registerMarkdownLinks();
   registerMarkdownEditing();
+  registerCodeLanguages();
   applyIndentation();
   applySpaceWidth();
   refreshMarkdown();

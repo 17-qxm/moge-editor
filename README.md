@@ -149,7 +149,7 @@ code --install-extension moge-editor-0.2.0.vsix
 | `> 引用` | 每行的 `>` 隐藏，整块左边框 + 斜体 |
 | `- 列表` / `1. 列表` | 列表符号保留（留住列表感），整块上样式 |
 | `---` 分隔线 | 文字透明，只留一条短横线 |
-| 围栏代码块 | 围栏行隐藏；**整行**底色（isWholeLine 装饰铺满整行）+ 首尾圆角 + 等宽字体 + 左右 14px 留白 |
+| 围栏代码块 | 围栏行隐藏；**整行**底色（isWholeLine 铺满整行）+ 首尾圆角 + 等宽字体 + 左右 14px 留白；**语言标签**（`js`）小徽标 + **VS Code 自带的语法高亮** |
 | 表格 | 分隔行隐藏，表头加粗 + 下边框，竖线调暗 |
 
 - 开关：设置 `moge.markdown`，或命令 **墨阁：切换 Markdown 渲染（渲染模式 / 源码模式）**；
@@ -168,6 +168,13 @@ code --install-extension moge-editor-0.2.0.vsix
 
 **链接 Ctrl + 点击**：`links: true` + `registerLinkProvider`（从扫描结果的 `[文字](地址)` 出链接）
 + `registerLinkOpener` → `vscode.postMessage({type:'openLink'})` → 扩展侧 `vscode.env.openExternal`。
+
+**代码块语法高亮**：`scripts/monaco-build.js` 从 `monaco-editor` 的 `languages/definitions` 里
+挑了 23 种常用语言（js/ts/css/html/xml/python/shell/cpp/csharp/java/go/rust/yaml/sql/php/ruby/lua…）
+打成 `media/monaco/monaco-langs.js`；`registerCodeLanguages()` 注册
+`setMonarchTokensProvider`；`applyCodeHighlight()` 用 `monaco.editor.tokenize()` 拿 token
+→ `moge-md-syn-<类型>` 的 inline class → markdown.css 里上色（深色主题换一套 VS Code 深色色）。
+围栏行本身不参与 tokenize（` ``` ` 会被 JS 当模板字符串开头）。
 
 > 隐藏标记用的是 `display:none`。Monaco 的光标位置是量 DOM 得到的，所以隐藏之后
 > 光标 / 选区依然落在正确的地方。

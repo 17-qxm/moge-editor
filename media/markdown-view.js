@@ -356,7 +356,30 @@
         }
         /* 文字本身的等宽字体（整行 className 是 cdr 覆盖层，吃不到文字上） */
         b.style(start, end, 'moge-md-codeblock', 'moge-md-codeblock');
-        b.hideFences(start, end);
+        /*
+         * 围栏行：只藏 ``` 那一段，语言名（js 之类）留着当右上角的小标签。
+         * 没有语言名就整行藏掉。
+         */
+        var openEnd = ctx.lineEnd(start);
+        var openText = ctx.text.slice(start, openEnd);
+        var info = typeof block.info === 'string' ? block.info.trim() : '';
+        var infoIdx = info ? openText.lastIndexOf(info) : -1;
+        if (infoIdx > 0) {
+          b.style(start + infoIdx, start + infoIdx + info.length, 'moge-md-codeblock-lang', 'moge-md-codeblock-lang');
+          b.hide(start, start + infoIdx, 'moge-md-codeblock');
+          if (start + infoIdx + info.length < openEnd) {
+            b.hide(start + infoIdx + info.length, openEnd, 'moge-md-codeblock');
+          }
+        } else {
+          b.hide(start, openEnd, 'moge-md-codeblock');
+        }
+        if (blockLast > blockFirst) {
+          var closeStart = ctx.lineStart(Math.max(start, end - 1));
+          var closeEnd = Math.min(ctx.lineEnd(closeStart), end);
+          if (hasFence(ctx.text.slice(closeStart, closeEnd))) {
+            b.hide(closeStart, closeEnd, 'moge-md-codeblock');
+          }
+        }
         break;
       }
       case 'quote':
