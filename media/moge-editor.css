@@ -19,7 +19,8 @@ body {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 50%;
+  /* 「居中」不算行号那一块：相当于右边补一个行号宽的空白 → 文字区才真正居中（往左挪半个行号宽） */
+  left: calc(50% - var(--moge-gutter-shift, 0px));
   transform: translateX(-50%);
   width: 780px;
   max-width: 100%;

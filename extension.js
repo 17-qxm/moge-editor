@@ -356,6 +356,14 @@ class EditorSession {
         Manager.refreshStatus();
         break;
       }
+      case 'openLink': {
+        /* webview 里 Ctrl + 点击 markdown 链接 → 用系统浏览器打开 */
+        const url = String(msg.url || '');
+        if (/^(https?:|mailto:)/i.test(url)) {
+          await vscode.env.openExternal(vscode.Uri.parse(url));
+        }
+        break;
+      }
       case 'openSettings':
         await vscode.commands.executeCommand('workbench.action.openSettings', 'moge');
         break;

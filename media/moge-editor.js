@@ -411,7 +411,8 @@ function buildOptions() {
     wordBasedSuggestions: 'off',
     formatOnPaste: false,
     formatOnType: false,
-    links: false,
+    /* 链接：Ctrl + 点击用系统浏览器打开（见 registerMarkdownLinks） */
+    links: true,
     codeLens: false,
     inlayHints: { enabled: 'off' },
     hover: { enabled: false },
@@ -621,6 +622,155 @@ function visibleText(text, scan) {
     pos = to;
   }
   return out + text.slice(pos);
+}
+
+/* ---------------------------------------------------------- Markdown 链接 */
+
+let markdownLinksRegistered = false;
+
+/**
+ * Ctrl + 点击 markdown 链接打开。
+ * Monaco 的 links 功能要两样东西：
+ *   · LinkProvider —— 告诉它哪些范围是链接（从扫描结果里拿 [文字](地址)）
+ *   · LinkOpener   —— 真的去打开（把 url 发给扩展主进程，走 vscode.env.openExternal）
+ */
+function registerMarkdownLinks() {
+  if (markdownLinksRegistered) return;
+  markdownLinksRegistered = true;
+  const provider = {
+    provideLinks(model) {
+      try {
+        const scan = globalThis.Markdown ? globalThis.Markdown.scan(model.getValue()) : null;
+        if (!scan || !Array.isArray(scan.inlines)) return { links: [] };
+        const links = [];
+        for (const inl of scan.inlines) {
+          if (inl.type !== 'link' || !inl.url) continue;
+          const ps = model.getPositionAt(inl.start);
+          const pe = model.getPositionAt(inl.end);
+          links.push({
+            range: {
+              startLineNumber: ps.lineNumber,
+              startColumn: ps.column,
+              endLineNumber: pe.lineNumber,
+              endColumn: pe.column,
+            },
+            url: inl.url,
+            tooltip: 'Ctrl + 点击打开：' + inl.url,
+          });
+        }
+        return { links };
+      } catch (_) {
+        return { links: [] };
+      }
+    },
+  };
+  monaco.languages.registerLinkProvider('plaintext', provider);
+  monaco.languages.registerLinkProvider('markdown', provider);
+  monaco.editor.registerLinkOpener({
+    open(resource) {
+      const url = resource && resource.toString ? resource.toString() : String(resource);
+      vscode.postMessage({ type: 'openLink', url });
+      return true;
+    },
+  });
+}
+
+/* ---------------------------------------------------------- Markdown 编辑 */
+
+let markdownEditingRegistered = false;
+
+/** 光标是否在围栏代码块里（代码块里不该自动配对反引号） */
+function markdownInCodeBlock(offset) {
+  if (!markdownScan || !Array.isArray(markdownScan.blocks)) return false;
+  for (const b of markdownScan.blocks) {
+    if (b.type === 'code' && offset >= b.start && offset <= b.end) return true;
+  }
+  return false;
+}
+
+/**
+ * Markdown 的小编辑逻辑（像 Typora 那样）：
+ *   · 打一个反引号 → 自动补成一对 `` `` ``，光标在中间 → 直接写行内代码
+ *   · 打 [ → 自动补 ]；光标前已有 ] 时再打 ] 就跳过
+ *   · 代码块里不配对（反引号照常单个输入）
+ */
+function registerMarkdownEditing() {
+  if (markdownEditingRegistered || !editor) return;
+  markdownEditingRegistered = true;
+  const K = monaco.KeyCode;
+
+  editor.addAction({
+    id: 'moge.mdBackquotePair',
+    label: 'Markdown：反引号自动配对',
+    keybindings: [K.Backquote],
+    run: (ed) => {
+      const m = ed.getModel();
+      const sel = ed.getSelection();
+      if (!m || !sel) return;
+      if (!settings || settings.markdown === false) {
+        ed.executeEdits('moge-md-pair', [{ range: sel, text: '`' }]);
+        return;
+      }
+      if (!sel.isEmpty()) {
+        const txt = m.getValueInRange(sel);
+        ed.executeEdits('moge-md-pair', [{ range: sel, text: '`' + txt + '`' }]);
+        return;
+      }
+      const pos = sel.getPosition();
+      const off = m.getOffsetAt(pos);
+      if (markdownInCodeBlock(off)) {
+        ed.executeEdits('moge-md-pair', [{ range: sel, text: '`' }]);
+        return;
+      }
+      const line = m.getLineContent(pos.lineNumber);
+      const next = line.charAt(pos.column - 1);
+      if (next === '`') {
+        /* 前面已经有配好的反引号 → 直接跳过 */
+        ed.setPosition({ lineNumber: pos.lineNumber, column: pos.column + 1 });
+        return;
+      }
+      ed.executeEdits('moge-md-pair', [{ range: sel, text: '``' }]);
+      ed.setSelection(new monaco.Selection(pos.lineNumber, pos.column + 1, pos.lineNumber, pos.column + 1));
+    },
+  });
+
+  editor.addAction({
+    id: 'moge.mdBracketPair',
+    label: 'Markdown：方括号自动配对',
+    keybindings: [K.BracketLeft],
+    run: (ed) => {
+      const m = ed.getModel();
+      const sel = ed.getSelection();
+      if (!m || !sel) return;
+      if (settings && settings.markdown !== false && sel.isEmpty()) {
+        const pos = sel.getPosition();
+        ed.executeEdits('moge-md-pair', [{ range: sel, text: '[]' }]);
+        ed.setSelection(new monaco.Selection(pos.lineNumber, pos.column + 1, pos.lineNumber, pos.column + 1));
+        return;
+      }
+      ed.executeEdits('moge-md-pair', [{ range: sel, text: '[' }]);
+    },
+  });
+
+  editor.addAction({
+    id: 'moge.mdBracketRightSkip',
+    label: 'Markdown：跳过方括号右括号',
+    keybindings: [K.BracketRight],
+    run: (ed) => {
+      const m = ed.getModel();
+      const sel = ed.getSelection();
+      if (!m || !sel) return;
+      if (settings && settings.markdown !== false && sel.isEmpty()) {
+        const pos = sel.getPosition();
+        const line = m.getLineContent(pos.lineNumber);
+        if (line.charAt(pos.column - 1) === ']') {
+          ed.setPosition({ lineNumber: pos.lineNumber, column: pos.column + 1 });
+          return;
+        }
+      }
+      ed.executeEdits('moge-md-pair', [{ range: sel, text: ']' }]);
+    },
+  });
 }
 
 /* --------------------------------------------------------------- 打字机 */
@@ -1079,6 +1229,17 @@ function applyColumnWidth(px) {
   if (frame) frame.style.width = max + 'px';
 }
 
+/**
+ * 「居中」不算行号那一块：行号在左侧占了 contentLeft px。
+ * 在右侧补同样宽度（等价于把正文列向右移 contentLeft/2）→ 可视文本区才真正居中。
+ */
+function applyGutterShift() {
+  if (!frame || !editor) return;
+  const li = editor.getLayoutInfo ? editor.getLayoutInfo() : null;
+  const g = li ? li.contentLeft || 0 : 0;
+  frame.style.setProperty('--moge-gutter-shift', Math.round(g / 2) + 'px');
+}
+
 function readState() {
   try {
     const s = vscode.getState();
@@ -1113,6 +1274,8 @@ function createEditor(text, eol) {
 
   editor = monaco.editor.create(editorHost, buildOptions());
   editor.setModel(model);
+  editor.onDidLayoutChange(applyGutterShift);
+  applyGutterShift();
   /*
    * 新建的 model 默认「整篇都被选中」（Monaco 的初始 selection 就是全文范围）。
    * 在 VS Code 里这意味着：光标一打字就会把整篇替换掉 —— 必须把选区收到开头。
@@ -1121,6 +1284,8 @@ function createEditor(text, eol) {
   editor.setPosition({ lineNumber: 1, column: 1 });
   editor.revealPositionInCenterIfOutsideViewport({ lineNumber: 1, column: 1 });
   registerTabAction();
+  registerMarkdownLinks();
+  registerMarkdownEditing();
   applyIndentation();
   applySpaceWidth();
   refreshMarkdown();

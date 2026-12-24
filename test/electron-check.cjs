@@ -16,7 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow } = require('electron');
-const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ, PROBE_TYPEWRITER } = require('./harness.js');
+const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ, PROBE_TYPEWRITER, PROBE_CODEBLOCK, PROBE_EDITLOGIC } = require('./harness.js');
 
 /** #rrggbb -> rgb(r, g, b) */
 function hexToRgb(hex) {
@@ -250,6 +250,34 @@ app.whenReady().then(async () => {
 
       await win.webContents.executeJavaScript(PROBE_REVEAL_OUT);
       await waitRevealRead((r) => r && !r.hasRawBold && !r.hasRawHash);
+
+      /* 围栏代码块：整行底色（.moge-md-codeblock-line）、首尾圆角、等宽字体 */
+      const cb = await win.webContents.executeJavaScript(PROBE_CODEBLOCK);
+      if (!cb || cb.count < 5) fail('围栏代码块没有整行样式的行: ' + JSON.stringify(cb));
+      else {
+        if (!cb.hasFirst || !cb.hasLast) fail('代码块缺首/尾圆角行: ' + JSON.stringify(cb));
+        if (!cb.radius || cb.radius === '0px') fail('代码块首行没有圆角: ' + JSON.stringify(cb));
+        if (!/Consolas|monospace/i.test(cb.font || '')) fail('代码块没有等宽字体: ' + JSON.stringify(cb));
+      }
+
+      /* 编辑逻辑：打一个反引号 → 自动补成一对（光标在中间）；links 打开 */
+      const el = await win.webContents.executeJavaScript(PROBE_EDITLOGIC);
+      if (!el) fail('没有反引号自动配对的 action');
+      else {
+        if (el.text !== 'abc``') fail('反引号没有自动配对: ' + JSON.stringify(el));
+        if (el.column !== 5) fail('反引号配对后光标不在中间: ' + JSON.stringify(el));
+        if (el.links !== true) fail('links 选项没打开（Ctrl+点击链接）: ' + JSON.stringify(el));
+      }
+
+      /* 「居中」不算行号那块：文字区中心 == 视口中心 */
+      const gutter = await win.webContents.executeJavaScript(
+        "(() => { const e=window.__mogeEditor; const li=e.getLayoutInfo(); const fr=document.querySelector('.moge-frame').getBoundingClientRect();" +
+        " return { contentLeft: li.contentLeft, diff: Math.round((fr.left + li.contentLeft + fr.right) / 2 - window.innerWidth / 2) }; })()"
+      );
+      if (Math.abs(gutter.diff) > 2) fail('文字区没有对中（行号未剔除）: ' + JSON.stringify(gutter));
+
+      await win.webContents.executeJavaScript(PROBE_MARKDOWN_SET);
+      await new Promise((r) => setTimeout(r, 300));
 
       /* 主题颜色必须是 hex：Monaco 解析不了 transparent / rgba()，会回退成刺眼的红 */
       if (m.currentLineBg && /rgb\(255,\s*0,\s*0\)/.test(m.currentLineBg)) {

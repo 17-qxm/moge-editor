@@ -422,6 +422,37 @@ const PROBE_TYPEWRITER = `(async () => {
   return { centered, rel1, half: (li.height - lh) / 2, relAfterScroll, rel2, stays };
 })()`;
 
+/** 围栏代码块：整行底色 class（.moge-md-codeblock-line）+ 首尾圆角 + 等宽字体 */
+const PROBE_CODEBLOCK = `(async () => {
+  const e = window.__mogeEditor; const m = e.getModel(); const BT = String.fromCharCode(96);
+  m.setValue(['# 标题','','正文一段。','', BT+BT+BT+'js', 'const a = 1;', 'console.log(a);', '}', BT+BT+BT, '', '结尾段落。'].join('\\n'));
+  window.__mogeRefreshMarkdown(); e.layout();
+  await new Promise((r) => setTimeout(r, 1000));
+  const lines = document.querySelectorAll('.moge-md-codeblock-line');
+  const first = document.querySelector('.moge-md-codeblock-first');
+  const last = document.querySelector('.moge-md-codeblock-last');
+  const span = document.querySelector('.moge-md-codeblock');
+  return {
+    count: lines.length,
+    hasFirst: !!first,
+    hasLast: !!last,
+    radius: first ? getComputedStyle(first).borderTopLeftRadius : null,
+    font: span ? getComputedStyle(span).fontFamily.slice(0, 30) : null,
+    bg: first ? getComputedStyle(first).backgroundColor : null,
+  };
+})()`;
+
+/** 反引号自动配对：光标处打一个 ` → 变成 ``，光标在中间；links 打开 */
+const PROBE_EDITLOGIC = `(() => {
+  const e = window.__mogeEditor, m = e.getModel();
+  m.setValue('abc');
+  e.setPosition({ lineNumber: 1, column: 4 });
+  const a = e.getAction('moge.mdBackquotePair');
+  if (!a) return null;
+  a.run();
+  return { text: m.getValue(), column: e.getPosition().column, links: e.getRawOptions().links };
+})()`;
+
 module.exports = {
   SAMPLE,
   SETTINGS,
@@ -442,4 +473,6 @@ module.exports = {
   PROBE_REVEAL_HEAD,
   PROBE_REVEAL_READ,
   PROBE_TYPEWRITER,
+  PROBE_CODEBLOCK,
+  PROBE_EDITLOGIC,
 };

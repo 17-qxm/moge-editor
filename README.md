@@ -149,7 +149,7 @@ code --install-extension moge-editor-0.2.0.vsix
 | `> 引用` | 每行的 `>` 隐藏，整块左边框 + 斜体 |
 | `- 列表` / `1. 列表` | 列表符号保留（留住列表感），整块上样式 |
 | `---` 分隔线 | 文字透明，只留一条短横线 |
-| 围栏代码块 | 围栏行隐藏，整块等宽 + 底色 |
+| 围栏代码块 | 围栏行隐藏；**整行**底色（isWholeLine 装饰铺满整行）+ 首尾圆角 + 等宽字体 + 左右 14px 留白 |
 | 表格 | 分隔行隐藏，表头加粗 + 下边框，竖线调暗 |
 
 - 开关：设置 `moge.markdown`，或命令 **墨阁：切换 Markdown 渲染（渲染模式 / 源码模式）**；
@@ -161,6 +161,13 @@ code --install-extension moge-editor-0.2.0.vsix
 实现：`refreshMarkdown()` 把 `caretOffset`（`model.getOffsetAt(editor.getPosition())`）
 传进 `applyMarkdown`；光标所在块内的 `hide()` 全部跳过（`b.setReveal(true)`），
 `onDidChangeCursorSelection` 里光标换行就重算。
+
+**编辑小逻辑**：打一个反引号 `` ` `` → 自动补成一对 `` `` ``（光标在中间，直接写行内代码）；
+再打反引号会跳过闭合的那个；`[` 也会自动补 `]`（`]` 会跳过）。围栏代码块里不配对（照常单打）。
+实现：`registerMarkdownEditing()` 的 `editor.addAction`（KeyCode.Backquote / BracketLeft / BracketRight）。
+
+**链接 Ctrl + 点击**：`links: true` + `registerLinkProvider`（从扫描结果的 `[文字](地址)` 出链接）
++ `registerLinkOpener` → `vscode.postMessage({type:'openLink'})` → 扩展侧 `vscode.env.openExternal`。
 
 > 隐藏标记用的是 `display:none`。Monaco 的光标位置是量 DOM 得到的，所以隐藏之后
 > 光标 / 选区依然落在正确的地方。
@@ -296,6 +303,9 @@ code --install-extension moge-editor-0.2.0.vsix
 - **双击把手** → 复位到默认宽度；
 - 宽度记在 webview 的 state 里（`vscode.setState`），跟着这个文件走；
 - `moge.contentWidth = 0` → 不限宽，正文铺满。
+- **居中不算行号那一块**：行号在左侧占 `contentLeft` px，右边补同样的空白
+  → 正文列左移 `contentLeft/2`（`--moge-gutter-shift`，`onDidLayoutChange` 时重算），
+  这样**文字区**的中心才是视口中心。
 
 ### 自定义编辑器 + 双向同步
 

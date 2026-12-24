@@ -170,6 +170,23 @@
         push(start, end, className, base);
       },
 
+      /* 整行样式：className 套在 .view-line 那一行上（背景才铺满整行） */
+      lineStyle: function (lineNumber, className, base) {
+        decos.push({
+          range: {
+            startLineNumber: lineNumber,
+            startColumn: 1,
+            endLineNumber: lineNumber,
+            endColumn: 1,
+          },
+          options: {
+            isWholeLine: true,
+            className: className,
+            description: describe(base || 'moge-md-line'),
+          },
+        });
+      },
+
       /* 隐藏一段 */
       hide: function (start, end, base) {
         if (this.reveal) return;
@@ -322,10 +339,26 @@
         b.hideBlockMarker(block.marker, 'moge-md-heading');
         break;
       }
-      case 'code':
+      case 'code': {
+        /*
+         * 围栏代码块：一行一行上「整行」样式（isWholeLine）——
+         * 之前用 inlineClassName 只给文字上底色，每行背景只有文字那么宽，
+         * 长短不一还带圆角，看着是一块一块的。
+         * 整行装饰 = 背景铺满整行，连围栏行（被隐藏了文字）也成了上下留白。
+         */
+        var blockFirst = ctx.lineOf(start);
+        var blockLast = ctx.lineOf(Math.max(start, end - 1));
+        for (var ln = blockFirst; ln <= blockLast; ln++) {
+          var cls = 'moge-md-codeblock-line';
+          if (ln === blockFirst) cls += ' moge-md-codeblock-first';
+          if (ln === blockLast) cls += ' moge-md-codeblock-last';
+          b.lineStyle(ln, cls, 'moge-md-codeblock-line');
+        }
+        /* 文字本身的等宽字体（整行 className 是 cdr 覆盖层，吃不到文字上） */
         b.style(start, end, 'moge-md-codeblock', 'moge-md-codeblock');
         b.hideFences(start, end);
         break;
+      }
       case 'quote':
         b.style(start, end, 'moge-md-quote', 'moge-md-quote');
         b.hideQuoteMarks(start, end);

@@ -74,12 +74,33 @@
   padding: 0 0.3em;
 }
 
-/* 围栏代码块 */
+/* 围栏代码块：整行样式（isWholeLine 的 className 挂在 .view-line 上，背景铺满整行） */
+.monaco-editor .moge-md-codeblock-line {
+  box-sizing: border-box;
+  background-color: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.15));
+}
+
+/* 文字部分：等宽字体（整行 className 是 cdr 覆盖层，文字样式还得靠 inlineClassName） */
 .monaco-editor .moge-md-codeblock {
   font-family: var(--vscode-editor-font-family, Consolas, 'Courier New', monospace);
-  background-color: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.15));
-  border-radius: 4px;
-  padding: 0.4em 0.6em;
+}
+
+/* 代码块内的文字左右留白：给那一行（.view-line）加 padding */
+.monaco-editor .view-line:has(.moge-md-codeblock) {
+  box-sizing: border-box;
+  padding-left: 14px;
+  padding-right: 14px;
+}
+
+/* 首行 / 末行（通常是隐藏了文字的围栏行，正好当上下留白）圆角 */
+.monaco-editor .moge-md-codeblock-first {
+  border-top-left-radius: 8px;
+  border-top-right-radius: 8px;
+}
+
+.monaco-editor .moge-md-codeblock-last {
+  border-bottom-left-radius: 8px;
+  border-bottom-right-radius: 8px;
 }
 
 /* 引用 */
