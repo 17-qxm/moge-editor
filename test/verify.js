@@ -128,6 +128,40 @@ const statusBarItems = [];
 const registeredCommands = new Map();
 const registeredCustomEditors = [];
 
+/*
+ * 标签页桩：
+ *   __tabs —— 打开着的标签 [{ input: { viewType, uri } }]，viewType 为空 = 原生编辑器
+ *   __activeTabIndex —— 当前激活的是哪个
+ *   __closedTabs —— 被关掉的标签（测试用来断言「旧标签被关掉了」）
+ *   __executed —— 调过的命令（'vscode.openWith' 等）
+ */
+function stubTab(viewType, uriString) {
+  return {
+    input: {
+      viewType: viewType || undefined,
+      uri: { toString: () => uriString || '' },
+    },
+  };
+}
+
+function stubTabGroup() {
+  return {
+    tabs: vscodeStub.__tabs,
+    get activeTab() {
+      const i = vscodeStub.__activeTabIndex;
+      if (i >= 0 && i < vscodeStub.__tabs.length) return vscodeStub.__tabs[i];
+      return vscodeStub.__tabs[vscodeStub.__tabs.length - 1] || null;
+    },
+    close(tab) {
+      const i = vscodeStub.__tabs.indexOf(tab);
+      if (i < 0) return Promise.resolve(false);
+      vscodeStub.__tabs.splice(i, 1);
+      vscodeStub.__closedTabs.push(tab);
+      return Promise.resolve(true);
+    },
+  };
+}
+
 const vscodeStub = {
   Position,
   Range,
@@ -182,17 +216,25 @@ const vscodeStub = {
   },
   window: {
     activeColorTheme: { kind: 2 },
-    /* 活动标签：测试里用 __activeUri 指向当前打开的墨阁编辑器 */
+    /* 活动文本编辑器（原生编辑器）—— 测试里用 __activeTextEditor 设 */
+    get activeTextEditor() {
+      return vscodeStub.__activeTextEditor || undefined;
+    },
+    /*
+     * 标签页：
+     *   __tabs —— [{ input: { viewType, uri } }]，viewType 为空表示原生编辑器
+     *   桩里 tabGroups.activeTabGroup 是「当前组」，close() 会把标签从 __tabs 里摘掉
+     */
     tabGroups: {
-      activeTabGroup: {
-        activeTab: {
-          input: {
-            viewType: 'moge.editor',
-            uri: {
-              toString: () => vscodeStub.__activeUri || '',
-            },
-          },
-        },
+      get activeTabGroup() {
+        return stubTabGroup();
+      },
+      get all() {
+        return [stubTabGroup()];
+      },
+      show(group, tab) {
+        vscodeStub.__shown = { group, tab };
+        return Promise.resolve();
       },
       onDidChangeTabs: () => ({ dispose() {} }),
     },
@@ -250,7 +292,30 @@ const vscodeStub = {
       registeredCommands.set(id, fn);
       return { dispose() {} };
     },
+    /*
+     * 模拟 VS Code 的命令：
+     *   'vscode.openWith' —— 新开一个标签（这正是我们要「就地替换」掉的那个行为）
+     */
+    executeCommand(id, ...args) {
+      vscodeStub.__executed.push({ id, args });
+      if (id === 'vscode.openWith') {
+        const uri = args[0];
+        const viewType = args[1];
+        const tab = stubTab(viewType, uri && uri.toString ? uri.toString() : String(uri));
+        vscodeStub.__tabs.push(tab);
+        vscodeStub.__activeTabIndex = vscodeStub.__tabs.length - 1;
+        return Promise.resolve();
+      }
+      return Promise.resolve(undefined);
+    },
   },
+  /* 桩的内部状态（测试直接改这些） */
+  __tabs: [],
+  __activeTabIndex: -1,
+  __closedTabs: [],
+  __executed: [],
+  __activeTextEditor: undefined,
+  __shown: undefined,
 };
 
 /* 把 require('vscode') 换成桩 */
@@ -464,7 +529,8 @@ test('点状态栏 → 发通知（不是弹页面）', async () => {
     shown.push(msg);
     return Promise.resolve(undefined);
   };
-  vscodeStub.__activeUri = doc.uri.fsPath;
+  vscodeStub.__tabs = [stubTab('moge.editor', doc.uri.toString())];
+  vscodeStub.__activeTabIndex = 0;
   try {
     await registeredCommands.get('moge.showStats')();
   } finally {
@@ -473,6 +539,72 @@ test('点状态栏 → 发通知（不是弹页面）', async () => {
   assert.ok(shown.length === 1, '点状态栏没有发出通知');
   assert.ok(/7/.test(shown[0]), '通知里没有字数：' + shown[0]);
   assert.ok(/3/.test(shown[0]), '通知里没有段落数：' + shown[0]);
+});
+
+test('点标题栏图标 → 就地替换当前编辑器（不是新开一个）', async () => {
+  /*
+   * vscode.openWith 只会新开一个标签 —— 直接用它的话，
+   * 同一个文件会同时开着「原生编辑器」和「墨阁编辑器」两个。
+   * 所以要记住旧标签，开好新的之后把旧的关掉。
+   */
+  const doc = new FakeDocument(path.join(EXT, 'icon.md'), '内容\n');
+  docs.set(doc.fsPath, doc);
+  const panel = makePanel();
+  const provider = registeredCustomEditors[0].provider;
+  await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
+
+  /* 场景：当前开着原生编辑器（viewType 为空） */
+  const nativeTab = stubTab('', doc.uri.toString());
+  vscodeStub.__tabs = [nativeTab];
+  vscodeStub.__activeTabIndex = 0;
+  vscodeStub.__closedTabs = [];
+  vscodeStub.__executed = [];
+  vscodeStub.__activeTextEditor = { document: doc };
+
+  await registeredCommands.get('moge.openWithMoge')();
+
+  const opened = vscodeStub.__executed.filter((c) => c.id === 'vscode.openWith');
+  assert.strictEqual(opened.length, 1, '应该用墨阁打开当前文件');
+  assert.strictEqual(
+    vscodeStub.__tabs.length,
+    1,
+    '旧标签应该被关掉，不该留下两个编辑器：' + JSON.stringify(vscodeStub.__tabs.length)
+  );
+  assert.strictEqual(vscodeStub.__closedTabs.length, 1, '原来那个原生编辑器标签没被关掉');
+  assert.strictEqual(vscodeStub.__closedTabs[0], nativeTab, '关掉的不是原来那个标签');
+  assert.strictEqual(
+    vscodeStub.__tabs[0].input.viewType,
+    'moge.editor',
+    '剩下的应该是墨阁编辑器'
+  );
+});
+
+test('点标题栏图标 → 已经开着墨阁时就切过去，不再新开', async () => {
+  const doc = new FakeDocument(path.join(EXT, 'icon2.md'), '内容\n');
+  docs.set(doc.fsPath, doc);
+  const panel = makePanel();
+  const provider = registeredCustomEditors[0].provider;
+  await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
+
+  /* 场景：原生编辑器 + 墨阁编辑器都开着这个文件 */
+  const nativeTab = stubTab('', doc.uri.toString());
+  const mogeTab = stubTab('moge.editor', doc.uri.toString());
+  vscodeStub.__tabs = [nativeTab, mogeTab];
+  vscodeStub.__activeTabIndex = 0;
+  vscodeStub.__closedTabs = [];
+  vscodeStub.__executed = [];
+  vscodeStub.__activeTextEditor = { document: doc };
+
+  await registeredCommands.get('moge.openWithMoge')();
+
+  assert.strictEqual(
+    vscodeStub.__executed.filter((c) => c.id === 'vscode.openWith').length,
+    0,
+    '已经有墨阁编辑器了，不该再 openWith 一次'
+  );
+  assert.ok(vscodeStub.__shown, '应该切到已有的墨阁编辑器');
+  assert.strictEqual(vscodeStub.__shown.tab, mogeTab, '切过去的不是墨阁那个标签');
+  assert.strictEqual(vscodeStub.__closedTabs.length, 1, '原来那个原生编辑器标签没被关掉');
 });
 
 test('字数统计口径：汉字逐字 + 英文按词', () => {

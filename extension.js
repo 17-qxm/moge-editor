@@ -584,6 +584,30 @@ function activeMogeSession() {
   return Manager.active;
 }
 
+/**
+ * 找一个已经用「指定编辑器类型」打开某个文件的标签。
+ *
+ * TabInputCustom 带 viewType，所以能判断某个标签是不是我们的编辑器
+ * （TabInputText 没有 viewType，天然就区分开了）。
+ *
+ * @returns {{group: object, tab: object}|null}
+ */
+function findTabByUri(uri, viewType) {
+  const groups = vscode.window.tabGroups;
+  if (!groups || !Array.isArray(groups.all)) return null;
+  const target = uri ? uri.toString() : '';
+  for (const group of groups.all) {
+    const tabs = (group && group.tabs) || [];
+    for (const tab of tabs) {
+      const input = tab && tab.input;
+      if (!input || input.viewType !== viewType) continue;
+      const u = input.uri ? input.uri.toString() : '';
+      if (u && u === target) return { group, tab };
+    }
+  }
+  return null;
+}
+
 /* --------------------------------------------------------------- Provider */
 
 class MogeEditorProvider {
@@ -699,13 +723,42 @@ function registerCommands() {
   });
 
   cmd('moge.openWithMoge', async () => {
-    /* 用墨阁编辑器打开当前文件（编辑器标题栏右上角那颗按钮） */
+    /*
+     * 用墨阁编辑器打开当前文件（编辑器标题栏右上角那颗按钮）。
+     *
+     * 注意：VS Code 的 `vscode.openWith` **只会新开一个标签**，不会替换当前那个 ——
+     * 于是点一下图标，同一个文件就有了两个编辑器。
+     * 这里改成「就地替换」：先记住当前这个原生编辑器的标签，
+     * 用墨阁打开之后把旧的关掉，焦点留在墨阁上。
+     */
     const editor = vscode.window.activeTextEditor;
     if (!editor) {
       vscode.window.showInformationMessage('墨阁：当前没有打开的文本文件。');
       return;
     }
-    await vscode.commands.executeCommand('vscode.openWith', editor.document.uri, VIEW_TYPE);
+    const uri = editor.document.uri;
+
+    /* 已经有一个墨阁编辑器开着这个文件了 → 直接切过去，别再开一个 */
+    const found = findTabByUri(uri, VIEW_TYPE);
+    if (found) {
+      const cur = vscode.window.tabGroups.activeTabGroup;
+      const oldTab = cur ? cur.activeTab : null;
+      await vscode.window.tabGroups.show(found.group, found.tab);
+      if (oldTab && oldTab !== found.tab && cur && typeof cur.close === 'function') {
+        await cur.close(oldTab, true); /* preserveFocus：别把焦点从墨阁抢走 */
+      }
+      return;
+    }
+
+    const group = vscode.window.tabGroups.activeTabGroup;
+    const oldTab = group ? group.activeTab : null;
+    await vscode.commands.executeCommand('vscode.openWith', uri, VIEW_TYPE);
+    if (!oldTab || !group || typeof group.close !== 'function') return;
+    const now = vscode.window.tabGroups.activeTabGroup || group;
+    const newTab = now ? now.activeTab : null;
+    if (newTab && newTab !== oldTab) {
+      await now.close(oldTab, true); /* 把原来那个原生编辑器关掉 */
+    }
   });
 
   cmd('moge.toggleMarkdown', async () => {
