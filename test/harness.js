@@ -66,7 +66,7 @@ const HARNESS_HTML = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' blob:;" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' blob:;" />
 <link rel="stylesheet" href="/media/monaco/monaco.esm.css" />
 <link rel="stylesheet" href="/media/moge-editor.css" />
 <link rel="stylesheet" href="/media/markdown.css" />
@@ -492,6 +492,78 @@ const PROBE_JUSTIFY_MD = `(async () => {
   return { total: lines.length, just: just.length, rights: just.map((x) => x.right) };
 })()`;
 
+/*
+ * 徽章行：真实文件 D:\code\AstrBot\docs\zh\deploy\when-deployed.md 第 14 行
+ *   AstrBot 主仓库：[![wakatime](...svg)](https://wakatime.com/badge/user/...)
+ * 曾经的 bug：扫描器把内层图片的 ']' 当成外层链接的结束符，
+ * 于是外层的 '](href)' 裸露成明文，渲染成 4 行。
+ * 这里量的是「可见文本」：裸露的 ']' / '(https://' 都不该出现，
+ * 外层链接地址也不该出现，但 alt 文字（wakatime）应该在。
+ */
+const BADGE_TEXT =
+  'AstrBot 主仓库：[![wakatime](https://wakatime.com/badge/user/915e5316-99c6-4563-a483-ef186cf000c9/project/018e705a-a1a7-409a-a849-3013485e6c8e.svg)]' +
+  '(https://wakatime.com/badge/user/915e5316-99c6-4563-a483-ef186cf000c9/project/018e705a-a1a7-409a-a849-3013485e6c8e)';
+
+/** 外层链接的地址（没有 .svg 后缀的那一条） */
+const BADGE_OUTER_URL =
+  'https://wakatime.com/badge/user/915e5316-99c6-4563-a483-ef186cf000c9/project/018e705a-a1a7-409a-a849-3013485e6c8e';
+
+/** 量徽章行的渲染结果（可见文本里不能有裸露的语法） */
+const PROBE_BADGE = `(async () => {
+  const e = window.__mogeEditor;
+  if (!e) return null;
+  const m = e.getModel();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  m.setValue(${JSON.stringify(BADGE_TEXT)});
+  if (window.__mogeRefreshMarkdown) window.__mogeRefreshMarkdown();
+  e.layout();
+  const read = () => {
+    const lines = [...document.querySelectorAll('.monaco-editor .view-line')]
+      .map((l) => (l.innerText || '').replace(/\\u00a0/g, ' '));
+    const text = lines.join('\\n');
+    const imgAlts = [...document.querySelectorAll('.monaco-editor img')]
+      .map((im) => im.getAttribute('alt') || '');
+    /*
+     * 图片是用「注入一个零宽 span + ::after 伪元素」画出来的，
+     * 所以没有 <img> 元素，要去看 .moge-md-img 的 ::after。
+     *   · 加载成功：::after 的 background-image 指向图片地址
+     *   · 加载失败：::after 换成「🖼 + alt 文字」的占位
+     */
+    const imgEls = [...document.querySelectorAll('.monaco-editor .moge-md-img')];
+    const imgBg = imgEls.map((el) => getComputedStyle(el, '::after').backgroundImage || '');
+    const imgContent = imgEls.map((el) => getComputedStyle(el, '::after').content || '');
+    return {
+      lines: lines,
+      text: text,
+      lineCount: lines.length,
+      hasBareBracket: text.indexOf(']') >= 0,
+      hasBareLink: text.indexOf('](') >= 0,
+      hasBareUrl: text.indexOf('(https://') >= 0,
+      hasOuterUrl: text.indexOf(${JSON.stringify(BADGE_OUTER_URL)}) >= 0,
+      hasAltText: text.indexOf('wakatime') >= 0,
+      imgAlts: imgAlts,
+      hasImgAlt: imgAlts.some((a) => a.indexOf('wakatime') >= 0),
+      imgCount: imgEls.length,
+      imgBg: imgBg,
+      imgContent: imgContent,
+      /* 图片画出来了（成功或失败占位都算） */
+      hasImgBox: imgEls.length > 0,
+      hasBadgeImg: imgBg.some((b) => b.indexOf('wakatime.com') >= 0),
+      hasImgPlaceholder: imgContent.some((c) => c.indexOf('wakatime') >= 0),
+    };
+  };
+  /* 隐藏窗口里 DOM 更新是懒的：轮询到内容稳定为止（不要固定 sleep） */
+  let cur = null;
+  let prev = null;
+  for (let i = 0; i < 60; i++) {
+    await sleep(250);
+    cur = read();
+    if (cur.lineCount > 0 && prev && prev.text === cur.text) break;
+    prev = cur;
+  }
+  return cur;
+})()`;
+
 /** Typora 式编辑：光标在哪个语法块里，就只露那个块（其它行 / 其它块不动） */
 const PROBE_REVEAL_SPAN = `(async () => {
   const e = window.__mogeEditor, m = e.getModel();
@@ -550,5 +622,6 @@ module.exports = {
   PROBE_CODEBLOCK,
   PROBE_EDITLOGIC,
   PROBE_JUSTIFY_MD,
+  PROBE_BADGE,
   PROBE_REVEAL_SPAN,
 };

@@ -145,7 +145,8 @@ code --install-extension moge-editor-0.2.0.vsix
 | `**粗体**` / `*斜体*` / `~~删除线~~` | 标记隐藏，只留样式 |
 | `` `行内代码` `` | 标记隐藏，等宽 + 浅色底 |
 | `[文字](地址)` | 方括号与地址隐藏，文字是主题链接色 + 下划线 |
-| `![图](地址)` | 整段隐藏 |
+| `![图](地址)` | 语法隐藏，**真正显示图片**（远程地址直接加载；相对路径按文档所在目录解析；加载失败显示 alt 文字） |
+| `[![徽章](图)](地址)` | 徽章：外层链接 + 内层图片一起处理，**不会漏出 `](地址)`** |
 | `> 引用` | 每行的 `>` 隐藏，整块左边框 + 斜体 |
 | `- 列表` / `1. 列表` | 列表符号保留（留住列表感），整块上样式 |
 | `---` 分隔线 | 文字透明，只留一条短横线 |
@@ -180,9 +181,46 @@ code --install-extension moge-editor-0.2.0.vsix
 （`mogeVisibleCharCount()` 遍历 DOM 跳过隐藏元素），而不是 `textContent` 的长度 ——
 后者会把字距摊薄，行尾差 3~4px 对不齐。
 
+**折行也按「可见宽度」算**：Monaco 原生的折行只看**源文本**，不看渲染后的 DOM ——
+所以被藏起来的长 URL 照样占折行位置（实测 81 字符的隐藏地址独占一整行，徽章行会散架）。
+所以补丁里让折行计算把**被 `.moge-md-hide` 隐藏的字符当成零宽**：
+隐藏的语法不再占宽度，行该在哪折就在哪折。
+
+**链接 / 图片的记号位置是精确算出来的**，不靠字符特征去猜：扫描器给每个行内语法
+带上 `hide`（要藏哪几段的绝对偏移）和 `children`（嵌套在里面的语法）。
+所以「链接里套图片」（徽章 `[![图](i.png)](href)`）能正确处理 ——
+之前会把内层图片的 `]` 当成链接的结尾，外层的 `](href)` 就漏成明文了。
+
+> ⚠️ **远程图片会被真实加载**：CSP 的 `img-src` 放行了 `https:` / `http:`，
+> 所以文档里的远程图片会向第三方服务器发请求（带 IP，可能带 Referer）。
+> 这是 Typora / VS Code 预览 Markdown 的常规行为，但如果你在处理敏感文档，注意这一点。
+> 相对路径经 `asWebviewUri` 转成本地资源 URI，只读你自己的文件
+> （文档所在目录也在 webview 的 `localResourceRoots` 里，否则本地图片会被拒）。
+
+**图片是怎么画出来的**：Monaco 的装饰插不了 `<img>` 元素，所以图片是这样做的：
+
+1. 扫描器给出图片的精确范围（`hide`）和地址；
+2. `media/markdown-view.js` 给这一段套一个**专属 class**（`moge-md-img-N`），
+   同时在前面注入一个零宽字符当锚点；
+3. 每张图的规则动态写进 `<style id="moge-md-img-style">`：
+   `::after` 用 `background-image: url(...)` + `background-size: contain` 把图画出来；
+4. 图片的**原始宽高**先探测一次（`new Image()`），按比例算显示尺寸，
+   卡在**最高 1.4em 高 / 最宽 16em**里（不会撑爆行高，也不会被拉变形）；
+5. 加载失败 → 换成「🖼 + alt 文字」的占位，不会整行空白。
+
+相对路径按**当前文档所在目录**解析（主进程把目录的 webview URI 通过 `baseUri` 传下来）。
+
 **编辑小逻辑**：打一个反引号 `` ` `` → 自动补成一对 `` `` ``（光标在中间，直接写行内代码）；
 再打反引号会跳过闭合的那个；`[` 也会自动补 `]`（`]` 会跳过）。围栏代码块里不配对（照常单打）。
 实现：`registerMarkdownEditing()` 的 `editor.addAction`（KeyCode.Backquote / BracketLeft / BracketRight）。
+
+**行首打 `#` → 自动补成 `# `**（井号 + 空格）：Markdown 的标题记号是「井号 + 空格」，
+`#标题`（没有空格）在 CommonMark 里**根本不算标题** —— 少了空格，编辑器和 GitHub 上的渲染就对不上。
+所以扫描器要求井号后面必须是空格 / 制表符（否则当普通文字），编辑器也顺手帮你补上：
+连着打 `#` 想写 `## ` 时，空格会跟着往后挪（`# ` → `## ` → `### `）。
+代码块里不补（`#` 照常单个输入）。
+实现：`registerMarkdownEditing()` 里的 `editor.onKeyDown`（看 `browserEvent.key === '#'`，
+不绑具体键位，所以非美式键盘布局也对）。
 
 **链接 Ctrl + 点击**：`links: true` + `registerLinkProvider`（从扫描结果的 `[文字](地址)` 出链接）
 + `registerLinkOpener` → `vscode.postMessage({type:'openLink'})` → 扩展侧 `vscode.env.openExternal`。
@@ -198,10 +236,23 @@ code --install-extension moge-editor-0.2.0.vsix
 > 光标 / 选区依然落在正确的地方。
 > 但也正因为隐藏了，两端对齐的字距统计必须只数**可见**字符（见上面 5.4）。
 
-### 5.5 主题跟随 VS Code（精确到颜色）
+### 5.5 主题：明暗与配色是两件独立的事
 
-`moge.theme.mode = vscode` 时，编辑器**直接采用 VS Code 当前的配色** —— 不是「只跟着明暗走」，
-而是背景、前景、选区、当前行、行号、空白符、浮层全都跟 VS Code 用同一套值：
+设置面板「外观」下面有两栏，它们**互相独立**：
+
+| 栏 | 选项 | 管什么 |
+| --- | --- | --- |
+| **明暗**（`moge.theme.mode`） | 跟随 VS Code / 暗黑 / 亮色 | 用配色预设的**哪一份**（浅色版 / 深色版） |
+| **配色**（`moge.theme.palette`） | 跟随 VS Code / 墨阁 / 羊皮纸 / 水墨 / 黑白 | 编辑器的**颜色**本身 |
+
+- 「明暗 = 跟随 VS Code」时，按 VS Code 当前是深是浅来挑预设的那一份；
+- 「配色 = 跟随 VS Code」时，**完全采用 VS Code 当前的配色** ——
+  不是「只跟着明暗走」，而是背景、前景、选区、当前行、行号、空白符、浮层全都跟 VS Code 用同一套值。
+  （这一档下「明暗」那一栏对它无效 —— 跟的就是 VS Code 现在的样子。）
+
+> 以前「跟随 VS Code」是把配色预设整个盖掉的（切羊皮纸没反应），
+> 现在两件事分开了：**明暗跟着 VS Code，配色照你选的来**。
+> 想继续要「和 VS Code 一模一样」，把配色那一栏选成「跟随 VS Code」。
 
 - VS Code 不给扩展 API 读主题颜色，但 webview 里那些 `--vscode-*` 变量是活的，换主题它们就变；
 - 换 VS Code 主题 → 编辑器立刻跟着变（不需要重开文件）。
@@ -263,8 +314,8 @@ code --install-extension moge-editor-0.2.0.vsix
 | `moge.markdown` | `true` | Markdown 实时渲染（隐藏语法标记，像 Typora 那样） |
 | `moge.dailyGoal` | `0` | 每日目标字数（0 = 不设）；状态栏与面板会显示今日进度 |
 | `moge.typewriter` | `false` | 打字机模式 |
-| `moge.theme.mode` | `vscode` | 明暗模式：`vscode` 跟随 VS Code / `dark` 强制暗黑 / `light` 强制亮色 |
-| `moge.theme.palette` | `moge` | 配色预设：`moge` 墨阁 / `paper` 羊皮纸 / `ink` 水墨 / `mono` 黑白 |
+| `moge.theme.mode` | `vscode` | 明暗模式：`vscode` 跟随 VS Code（按它是深是浅来选预设的那一份）/ `dark` 强制暗黑 / `light` 强制亮色 |
+| `moge.theme.palette` | `moge` | 配色预设：`vscode` 跟随 VS Code（完全用 VS Code 当前的配色）/ `moge` 墨阁 / `paper` 羊皮纸 / `ink` 水墨 / `mono` 黑白 |
 | `moge.theme.background` | 空 | 背景色覆盖（留空 = 用预设） |
 | `moge.theme.foreground` | 空 | 文字色覆盖 |
 | `moge.theme.cursor` | 空 | 光标色覆盖 |
@@ -296,14 +347,19 @@ code --install-extension moge-editor-0.2.0.vsix
 
 ## 实现要点
 
-### 独立于 VS Code 的主题
+### 主题：明暗与配色分开
 
-编辑器的主题**不跟着 VS Code 的颜色走**，而是自己一套：
+编辑器的主题由两个**互相独立**的设置决定：
 
-1. **模式**（`moge.theme.mode`）：`vscode`（跟随 VS Code 当前主题的明暗）/ `dark` / `light`；
-2. **配色预设**（`moge.theme.palette`）：墨阁（纯白纯黑）、羊皮纸（暖白深褐）、水墨（中性高对比）、黑白（极简），
-   每套都带亮 / 暗两份；
+1. **明暗**（`moge.theme.mode`）：`vscode`（跟随 VS Code 当前是深是浅）/ `dark` / `light` ——
+   它只决定用配色预设的哪一份（浅色版 / 深色版）；
+2. **配色预设**（`moge.theme.palette`）：墨阁（纯白纯黑）、羊皮纸（暖白深褐）、水墨（中性高对比）、
+   黑白（极简），每套都带亮 / 暗两份；外加一档 `vscode` = **完全采用 VS Code 当前的配色**
+   （背景、前景、选区、当前行、行号、空白符、浮层全都跟 VS Code 用同一套值）；
 3. **单项覆盖**：`moge.theme.background` 等 9 项，留空 = 用预设，填了就压过预设。
+
+> 「明暗 = 跟随 VS Code」**不会**再把配色预设盖掉 —— 切羊皮纸是有效果的。
+> 想继续要「和 VS Code 一模一样」，把**配色**那一栏选成「跟随 VS Code」。
 
 实现上不预先定义一堆主题，而是每次设置变化时**现算一张颜色表**（预设 → 覆盖），
 再 `monaco.editor.defineTheme('moge-user', …)` + `monaco.editor.setTheme('moge-user')`。

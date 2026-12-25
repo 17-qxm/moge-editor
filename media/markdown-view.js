@@ -32,6 +32,170 @@
   /* 每个 model 记住上一批装饰 id，下次 deltaDecorations 换掉 */
   var decorationIds = new WeakMap();
 
+  /* ------------------------------------------------------------ 图片 */
+
+  /*
+   * Monaco 的 inline decoration 只能加 class，插不了 <img>。
+   * 所以图片走「注入文本 + 伪元素」这条���：
+   *   · 在图片语法所在位置注入一个零宽字符（'\u200b'），带专属 class；
+   *   · 动态注入一条 <style> 规则，让这个 class 的 ::after 用
+   *     content: url(...) 把真正的图画出来。
+   *
+   * content:url() 加载失败时什么都不画 —— 整行就空了。
+   * 所以每张图先用 new Image() 探一次：失败就把规则换成
+   * 「🖼 alt 文字」的占位，再重画一次装饰。
+   */
+  var imgSeq = 0;
+  /* class -> { key, url, alt, status } */
+  var imgRules = Object.create(null);
+  var imgStyleEl = null;
+  var imgProbed = Object.create(null);
+
+  /** 把字符串安全地放进 CSS 的 content: "..." 里 */
+  function cssQuote(s) {
+    return String(s == null ? '' : s)
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+      .replace(/[\r\n]+/g, ' ');
+  }
+
+  /** 保留 4 位小数的数字（写进 CSS 的比例系数） */
+  function round(n) {
+    return Math.round(n * 10000) / 10000;
+  }
+
+  /** 图片地址：远程原样用；相对路径按文档目录（baseUri）解析 */
+  function resolveImageUrl(raw, baseUri) {
+    var u = String(raw == null ? '' : raw).trim();
+    if (!u) return '';
+    /* markdown 允许 ![a](url "title")，只取第一段当地址 */
+    u = u.split(/\s+/)[0] || u;
+    if (/^(https?:|data:|blob:|file:|vscode-webview-resource:|vscode-webview:)/i.test(u)) return u;
+    if (!baseUri) return u;
+    try {
+      var base = String(baseUri);
+      /* 目录 URI 结尾补 '/'，否则 new URL 会把最后一段当成文件名 */
+      if (!/[?#]$/.test(base) && base.charAt(base.length - 1) !== '/') base += '/';
+      return new URL(u, base).href;
+    } catch (_) {
+      return u;
+    }
+  }
+
+  /** 拿到（并按需创建）装图片规则的 <style> */
+  function imgStyleElement() {
+    if (imgStyleEl && imgStyleEl.parentNode) return imgStyleEl;
+    if (typeof document === 'undefined') return null;
+    try {
+      var el = document.getElementById('moge-md-img-style');
+      if (!el) {
+        el = document.createElement('style');
+        el.id = 'moge-md-img-style';
+        (document.head || document.documentElement).appendChild(el);
+      }
+      imgStyleEl = el;
+      return el;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** 把所有图片规则重新写进 <style> */
+  function flushImgRules() {
+    var el = imgStyleElement();
+    if (!el) return;
+    var out = [];
+    for (var cls in imgRules) {
+      var r = imgRules[cls];
+      if (r.status === 'error') {
+        /* 加载失败：显示占位 + alt 文字，别让整行空着 */
+        out.push(
+          '.' + cls + '::after{content:"\u{1F5BC} ' + cssQuote(r.alt || '图片') + '";' +
+          'display:inline-block;max-height:1.4em;max-width:16em;vertical-align:middle;' +
+          'font-size:.9em;font-style:normal;color:var(--vscode-descriptionForeground,#888);' +
+          'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}'
+        );
+      } else {
+        /*
+         * 图片本体：用 background-image + background-size:contain，
+         * 这样按原始比例缩放，不会被拉变形。
+         * 宽高按图片原始比例算，并卡在 1.4em 高 / 16em 宽里。
+         * （比例还没探到时先按正方形占位，探到后重写这条规则。）
+         */
+        var w = '1.4em';
+        var h = '1.4em';
+        if (r.natW > 0 && r.natH > 0) {
+          var ratio = r.natW / r.natH;
+          w = 'min(calc(1.4em * ' + round(ratio) + '), 16em)';
+          h = 'min(1.4em, calc(16em * ' + round(r.natH / r.natW) + '))';
+        }
+        out.push(
+          '.' + cls + '::after{content:"";display:inline-block;' +
+          'width:' + w + ';height:' + h + ';' +
+          'background-image:url("' + cssQuote(r.url) + '");' +
+          'background-size:contain;background-repeat:no-repeat;background-position:center;' +
+          'vertical-align:middle;}'
+        );
+      }
+    }
+    try {
+      el.textContent = out.join('\n');
+    } catch (_) {
+      /* 忽略 */
+    }
+  }
+
+  /**
+   * 给一张图片分配专属 class，并登记规则。
+   * @param {string} raw     markdown 里写的地址
+   * @param {string} alt     alt 文字（失败时当占位用）
+   * @param {string} baseUri 文档目录的 webview URI
+   */
+  function imageClassFor(raw, alt, baseUri) {
+    var url = resolveImageUrl(raw, baseUri);
+    if (!url) return '';
+    var key = url + '\u0000' + (alt || '');
+    var cls = null;
+    for (var k in imgRules) {
+      if (imgRules[k].key === key) {
+        cls = k;
+        break;
+      }
+    }
+    if (!cls) {
+      imgSeq += 1;
+      cls = 'moge-md-img-' + imgSeq;
+      imgRules[cls] = { key: key, url: url, alt: alt || '', status: 'pending' };
+      flushImgRules();
+      /* 探一次能不能加载：失败就换成占位 */
+      if (!imgProbed[cls] && typeof Image !== 'undefined') {
+        imgProbed[cls] = true;
+        try {
+          var probe = new Image();
+          probe.onload = function () {
+            if (imgRules[cls] && imgRules[cls].status !== 'ok') {
+              imgRules[cls].status = 'ok';
+              /* 记下原始尺寸 → 按比例算显示宽高（不变形） */
+              imgRules[cls].natW = probe.naturalWidth || probe.width || 0;
+              imgRules[cls].natH = probe.naturalHeight || probe.height || 0;
+              flushImgRules();
+            }
+          };
+          probe.onerror = function () {
+            if (imgRules[cls] && imgRules[cls].status !== 'error') {
+              imgRules[cls].status = 'error';
+              flushImgRules();
+            }
+          };
+          probe.src = url;
+        } catch (_) {
+          /* 忽略 */
+        }
+      }
+    }
+    return cls;
+  }
+
   /* ------------------------------------------------------------ 小工具 */
 
   function isNum(v) {
@@ -119,6 +283,9 @@
     /* 描述去重表：同一个基名第二次出现就加 #2、#3…… */
     var used = Object.create(null);
 
+    /* 文档目录的 webview URI（相对图片路径靠它解析） */
+    var baseUri = '';
+
     function describe(base) {
       if (!(base in used)) {
         used[base] = 1;
@@ -158,6 +325,12 @@
 
     return {
       decos: decos,
+
+      baseUri: baseUri,
+      setBaseUri: function (v) {
+        baseUri = typeof v === 'string' ? v : '';
+        this.baseUri = baseUri;
+      },
 
       /* 光标所在的行：块级标记（# / > / 围栏 / 表格分隔行）在这行时不隐藏 */
       revealLine: -1,
@@ -235,6 +408,15 @@
        */
       hideInlineMarker: function (inl, base) {
         if (!inl || typeof inl !== 'object') return;
+        /* 扫描器给了精确的「要藏哪几段」，直接照着画（嵌套结构也准） */
+        if (Array.isArray(inl.hide) && inl.hide.length) {
+          for (var hi = 0; hi < inl.hide.length; hi++) {
+            var seg = inl.hide[hi];
+            if (!seg || seg.length < 2) continue;
+            this.hideInline(seg[0], seg[1], base);
+          }
+          return;
+        }
         var ms = inl.markerStart;
         var me = inl.markerEnd;
         var s = inl.start;
@@ -286,63 +468,61 @@
 
       /* 链接：隐藏方括号与 '(地址)'，文字保留 */
       hideLinkMarks: function (inl) {
-        var text = ctx.text;
-        var s = clamp(inl.start, 0, ctx.length);
-        var e = clamp(inl.end, 0, ctx.length);
-        var found = false;
-
-        if (s - 1 >= 0 && text.charAt(s - 1) === '[') {
-          this.hideInline(s - 1, s, 'moge-md-link');
-          found = true;
-        }
-        var p = e;
-        if (p < text.length && text.charAt(p) === ']') {
-          this.hideInline(p, p + 1, 'moge-md-link');
-          found = true;
-          p += 1;
-        }
-        if (p < text.length && text.charAt(p) === '(') {
-          var close = text.indexOf(')', p);
-          if (close >= 0) {
-            this.hideInline(p, close + 1, 'moge-md-link');
-            found = true;
-          }
-        }
-        if (!found) {
-          /* 兜底：整段记号（不与文字重叠时才敢隐藏） */
-          var ms = inl.markerStart;
-          var me = inl.markerEnd;
-          if (isNum(ms) && isNum(me) && me > ms && (me <= s || ms >= e)) {
-            this.hideInline(ms, me, 'moge-md-link');
-          }
-        }
+        this.hideInlineMarker(inl, 'moge-md-link');
       },
 
-      /* 图片：从 '!' 到右括号整段隐藏 */
-      hideImage: function (inl) {
-        var text = ctx.text;
-        var s = clamp(inl.start, 0, ctx.length);
-        var e = clamp(inl.end, 0, ctx.length);
+      /*
+       * 图片：把 '![alt](地址)' 整段换成真正的图片。
+       *
+       * Monaco 的 decoration 插不了 <img>，所以：
+       *   · 整段源码用 .moge-md-hide 藏掉；
+       *   · 在同一段前面注入一个零宽字符（before），带专属 class；
+       *   · 该 class 的 ::after 用 content:url(...) 把图画出来
+       *     （规则由本文件动态注入 <style>）。
+       *
+       * 光标在图片语法里时（Typora 式编辑）：什么都不做，
+       * 让源码原样露出来。
+       */
+      renderImage: function (inl) {
+        var ms = inl.markerStart;
+        var me = inl.markerEnd;
+        if (!isNum(ms) || !isNum(me) || me <= ms) return;
+        /* 光标在图片语法块里 → 露源码，不画图 */
+        if (this.revealInline) return;
+        if (this.revealInlineLine >= 0 && ctx.lineOf(ms) === this.revealInlineLine) return;
 
-        var bang = -1;
-        for (var i = s - 1; i >= Math.max(0, s - 3); i--) {
-          if (text.charAt(i) === '!') {
-            bang = i;
-            break;
-          }
+        var alt = '';
+        if (isNum(inl.start) && isNum(inl.end) && inl.end > inl.start) {
+          alt = ctx.text.slice(inl.start, inl.end);
         }
-        var close = -1;
-        for (var j = e; j < text.length && j < e + 512; j++) {
-          if (text.charAt(j) === ')') {
-            close = j;
-            break;
-          }
-        }
-        if (bang >= 0 && close >= 0 && close > bang) {
-          this.hideInline(bang, close + 1, 'moge-md-image');
-          return;
-        }
-        this.hideInlineMarker(inl, 'moge-md-image');
+        var cls = imageClassFor(inl.url, alt, this.baseUri);
+        var r = range(ms, me);
+        if (!r) return;
+        /* 装饰 1：把图片语法整段藏掉 */
+        decos.push({
+          range: r,
+          options: {
+            inlineClassName: 'moge-md-hide',
+            description: describe('moge-md-image-hide'),
+            inlineClassNameAffectsLetterSpacing: false,
+          },
+        });
+        /*
+         * 装饰 2：在同一段前面注入一个零宽字符，
+         * 它的 ::after 用 content:url(...) 把真正的图画出来。
+         * （单独一条装饰，别把 moge-md-hide 混进来 —— 否则图片也一起没了。）
+         */
+        decos.push({
+          range: r,
+          options: {
+            description: describe('moge-md-image-img'),
+            inlineClassNameAffectsLetterSpacing: false,
+            before: {
+              content: '\u200b',
+              inlineClassName: 'moge-md-img ' + cls,
+            },
+          },
+        });
       },
     };
   }
@@ -477,7 +657,7 @@
         b.hideLinkMarks(inl);
         break;
       case 'image':
-        b.hideImage(inl);
+        b.renderImage(inl);
         break;
       case 'bold':
       case 'italic':
@@ -562,6 +742,8 @@
     /* 2. 块 + 行内 -> 装饰 */
     var ctx = createContext(model);
     var b = createBuilder(ctx);
+    /* 文档目录的 webview URI（相对图片路径靠它解析） */
+    b.setBaseUri(options.baseUri);
 
     /*
      * Typora 式编辑：光标在哪个语法块里，就只露出那个块的源码。

@@ -16,7 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow } = require('electron');
-const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ, PROBE_TYPEWRITER, PROBE_CODEBLOCK, PROBE_EDITLOGIC, PROBE_JUSTIFY_MD, PROBE_REVEAL_SPAN } = require('./harness.js');
+const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ, PROBE_TYPEWRITER, PROBE_CODEBLOCK, PROBE_EDITLOGIC, PROBE_JUSTIFY_MD, PROBE_BADGE, PROBE_REVEAL_SPAN } = require('./harness.js');
 
 /** #rrggbb -> rgb(r, g, b) */
 function hexToRgb(hex) {
@@ -344,6 +344,43 @@ app.whenReady().then(async () => {
       if (!jm || jm.just < 2) fail('markdown 渲染后没有两端对齐: ' + JSON.stringify(jm));
       else if (Math.max(...jm.rights) - Math.min(...jm.rights) > 2) {
         fail('markdown 渲染后两端对齐没对齐: ' + JSON.stringify(jm));
+      }
+
+      await win.webContents.executeJavaScript(PROBE_MARKDOWN_SET);
+      await new Promise((r) => setTimeout(r, 300));
+
+      /*
+       * 徽章行（真实文件 when-deployed.md 第 14 行）：
+       *   AstrBot 主仓库：[![wakatime](...svg)](https://wakatime.com/badge/user/...)
+       * 曾经的 bug：内层图片的 ']' 被当成外层链接的结束符，
+       * 于是外层的 '](href)' 裸露成明文，渲染成 4 行。
+       * 断言：可见文本里不能有裸露的语法，也不能有链接地址；
+       *       徽章本身要画成一个**图片**（图片是伪元素画的，
+       *       加载成功时 background-image 指向徽章地址，
+       *       加载失败时是「🖼 + alt」的占位 —— 两种都算画出来了）。
+       */
+      const badge = await win.webContents.executeJavaScript(PROBE_BADGE);
+      if (!badge) fail('测不了徽章行渲染');
+      else {
+        console.log('\n=== 徽章行 ===');
+        console.log(JSON.stringify(badge, null, 2));
+        if (badge.hasBareBracket) {
+          fail('徽章行渲染出裸露的 "]": ' + JSON.stringify(badge.lines));
+        }
+        if (badge.hasBareLink) {
+          fail('徽章行渲染出裸露的 "](": ' + JSON.stringify(badge.lines));
+        }
+        if (badge.hasBareUrl) {
+          fail('徽章行渲染出裸露的 "(https://": ' + JSON.stringify(badge.lines));
+        }
+        if (badge.hasOuterUrl) {
+          fail('徽章行的外层链接地址裸露在可见文本里: ' + JSON.stringify(badge.lines));
+        }
+        if (!badge.hasImgBox) {
+          fail('徽章行没有画出图片: ' + JSON.stringify(badge));
+        } else if (!badge.hasBadgeImg && !badge.hasImgPlaceholder) {
+          fail('徽章图片既不是徽章地址也不是失败占位: ' + JSON.stringify(badge.imgBg));
+        }
       }
 
       await win.webContents.executeJavaScript(PROBE_MARKDOWN_SET);

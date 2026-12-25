@@ -191,7 +191,8 @@ function editorHtml(webview, extensionUri) {
   const n = nonce();
   const csp = [
     "default-src 'none'",
-    `img-src ${webview.cspSource} data:`,
+    /* 放行远程图片：markdown 文档里的图片 URL 由文档内容决定 */
+    `img-src ${webview.cspSource} data: https: http:`,
     `style-src ${webview.cspSource} 'unsafe-inline'`,
     `font-src ${webview.cspSource} data:`,
     `script-src ${webview.cspSource} 'nonce-${n}'`,
@@ -228,6 +229,26 @@ function escapeHtml(s) {
     '"': '&quot;',
     "'": '&#39;',
   })[c]);
+}
+
+/* ------------------------------------------------------------ 图片与路径 */
+
+/**
+ * 文档所在目录（Uri）。
+ *
+ * markdown 里写的相对路径图片（`![](img/a.png)`）要靠它解析，
+ * 所以必须是「文档真实所在的文件夹」。
+ * 非 file 协议（untitled 新建未保存、git 虚拟文档等）拿不到目录 → 返回 null。
+ */
+function documentDirectory(uri) {
+  if (!uri) return null;
+  const scheme = uri.scheme;
+  if (scheme && scheme !== 'file') return null;
+  try {
+    return vscode.Uri.joinPath(uri, '..');
+  } catch (_) {
+    return null;
+  }
 }
 
 /* --------------------------------------------------------------- 会话类 */
@@ -300,11 +321,36 @@ class EditorSession {
   }
 
   postSettings() {
-    this.post({ type: 'settings', settings: readSettings(), themeKind: currentThemeKind() });
+    this.post({
+      type: 'settings',
+      settings: readSettings(),
+      themeKind: currentThemeKind(),
+      baseUri: this.baseUri(),
+    });
   }
 
   postDocText(text) {
-    this.post({ type: 'docText', text, eol: this.document.eol, selection: this.selection });
+    this.post({
+      type: 'docText',
+      text,
+      eol: this.document.eol,
+      selection: this.selection,
+      baseUri: this.baseUri(),
+    });
+  }
+
+  /**
+   * 文档所在目录的 webview URI（webview 用 `new URL(rel, baseUri)` 解析相对图片路径）。
+   * 拿不到目录时给空字符串，webview 侧会退化成不解析相对路径。
+   */
+  baseUri() {
+    const dir = documentDirectory(this.document.uri);
+    if (!dir) return '';
+    try {
+      return this.panel.webview.asWebviewUri(dir).toString();
+    } catch (_) {
+      return '';
+    }
   }
 
   async onMessage(msg) {
@@ -317,6 +363,7 @@ class EditorSession {
           eol: this.document.eol,
           settings: readSettings(),
           themeKind: currentThemeKind(),
+          baseUri: this.baseUri(),
         });
         break;
       case 'edit':
@@ -545,13 +592,24 @@ class MogeEditorProvider {
   }
 
   async resolveCustomTextEditor(document, webviewPanel, _token) {
+    /*
+     * 本地资源根：
+     *   · media/       —— 编辑器资源
+     *   · 扩展根目录    —— lib/（扫描器和 Node 侧共用一份）
+     *   · 文档所在目录  —— markdown 里相对路径的图片（![](img/a.png））要靠它加载，
+     *                    不在白名单里 webview 会拒绝读本地文件
+     */
+    const roots = [
+      vscode.Uri.joinPath(this.extensionUri, 'media'),
+      this.extensionUri,
+    ];
+    const docDir = documentDirectory(document.uri);
+    if (docDir) {
+      roots.push(docDir);
+    }
     webviewPanel.webview.options = {
       enableScripts: true,
-      /* media/ 放编辑器资源；扩展根目录放 lib/（扫描器和 Node 侧共用一份） */
-      localResourceRoots: [
-        vscode.Uri.joinPath(this.extensionUri, 'media'),
-        this.extensionUri,
-      ],
+      localResourceRoots: roots,
     };
     webviewPanel.webview.html = editorHtml(webviewPanel.webview, this.extensionUri);
 
@@ -591,11 +649,11 @@ function registerCommands() {
   });
 
   cmd('moge.cyclePalette', async () => {
-    const order = ['moge', 'paper', 'ink', 'mono'];
+    const order = ['vscode', 'moge', 'paper', 'ink', 'mono'];
     const cur = readSettings().themePalette;
     const next = order[(order.indexOf(cur) + 1) % order.length];
     await updateSetting('theme.palette', next);
-    const label = { moge: '墨阁', paper: '羊皮纸', ink: '水墨', mono: '黑白' };
+    const label = { vscode: '跟随 VS Code', moge: '墨阁', paper: '羊皮纸', ink: '水墨', mono: '黑白' };
     vscode.window.setStatusBarMessage(`墨阁：配色 ${label[next]}`, 2000);
   });
 

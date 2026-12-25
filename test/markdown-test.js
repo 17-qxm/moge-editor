@@ -87,6 +87,34 @@ test('标题：行首最多 3 个空格也算标题，七个井号不算', () =>
   eq(r2.blocks[0].type, 'paragraph', '七个井号不算标题');
 });
 
+test('标题：井号后必须有空格，#标题 不算标题', () => {
+  /*
+   * CommonMark：井号后面必须是空格 / 制表符，或者行尾。
+   * 所以 '#标题' 是普通文字 —— 这样标题记号永远是「井号 + 空格」，
+   * 不会出现「只有一个井号」的记号。
+   */
+  const r = scan('#标题\n');
+  eq(r.blocks.length, 1, '只有一个块');
+  eq(r.blocks[0].type, 'paragraph', '#标题 不是标题，是普通段落');
+
+  const r2 = scan('# 标题\n');
+  eq(r2.blocks[0].type, 'heading', '有空格的是标题');
+  eq(r2.blocks[0].marker.end - r2.blocks[0].marker.start, 2, '记号是「# 」两个字符');
+
+  /* 制表符也算分隔 */
+  const r3 = scan('#\t标题\n');
+  eq(r3.blocks[0].type, 'heading', '制表符也算分隔');
+
+  /* 行尾的井号（后面没东西）算标题，但记号只有井号 */
+  const r4 = scan('#\n');
+  eq(r4.blocks[0].type, 'heading', '光一个井号也算标题');
+  eq(r4.blocks[0].marker.end - r4.blocks[0].marker.start, 1, '记号只有一个井号');
+
+  /* 井号后面是别的字符一律不算标题 */
+  eq(scan('##x\n').blocks[0].type, 'paragraph', '##x 不是标题');
+  eq(scan('#-x\n').blocks[0].type, 'paragraph', '#-x 不是标题');
+});
+
 test('围栏代码块：语言、整体成块、内部不识别行内语法', () => {
   const text = '```js\nconst a = **bold**;\n```\n';
   const r = scan(text);
@@ -339,6 +367,222 @@ test('附加导出 lineMarkers：给出每行要隐藏的标记', () => {
   deepEq(lineMarkers('```js'), [{ start: 0, end: 5 }], '围栏行');
   deepEq(lineMarkers('```'), [{ start: 0, end: 3 }], '闭围栏行');
   deepEq(lineMarkers('普通文字'), [], '普通行没有标记');
+});
+
+/* ---------------------------------------------------------- 徽章相关 */
+
+/** 把 hide 片段还原成字符，方便断言「藏的到底是哪几段」 */
+function segs(text, hide) {
+  return hide.map((p) => text.slice(p[0], p[1]));
+}
+
+test('徽章：链接里套图片，解析出一个 link 和一个 image', () => {
+  const text = '[![alt](i.png)](https://href)\n';
+  const r = scan(text);
+  eq(r.inlines.length, 2, '徽章产生两条行内语法：外层 link + 内层 image');
+  deepEq(
+    r.inlines.map((x) => x.type),
+    ['link', 'image'],
+    '顺序是 link 在前、image 在后'
+  );
+
+  const link = r.inlines[0];
+  const image = r.inlines[1];
+
+  eq(link.url, 'https://href', 'link 的地址是外层的地址');
+  eq(image.url, 'i.png', 'image 的地址是内层图片的地址');
+
+  /* 外层 link 的三段：'['、']'、'(https://href)' */
+  deepEq(
+    link.hide,
+    [
+      [text.indexOf('['), text.indexOf('[') + 1],
+      [text.indexOf('](https://href)'), text.indexOf('](https://href)') + 1],
+      [text.indexOf('(https://href)'), text.indexOf('(https://href)') + '(https://href)'.length],
+    ],
+    'link.hide 精确到偏移'
+  );
+  deepEq(segs(text, link.hide), ['[', ']', '(https://href)'], 'link 藏的就是这三段');
+
+  /* 内层 image 的三段：'!['、']'、'(i.png)' */
+  deepEq(
+    image.hide,
+    [
+      [text.indexOf('!['), text.indexOf('![') + 2],
+      [text.indexOf('](i.png)'), text.indexOf('](i.png)') + 1],
+      [text.indexOf('(i.png)'), text.indexOf('(i.png)') + '(i.png)'.length],
+    ],
+    'image.hide 精确到偏移'
+  );
+  deepEq(segs(text, image.hide), ['![', ']', '(i.png)'], 'image 藏的就是这三段');
+
+  /* 两者不能互相覆盖，也不能漏掉 '(' 那一段 */
+  ok(link.hide[1][0] === image.hide[2][1], "外层 ']' 紧接在内层 '(i.png)' 之后");
+  ok(link.hide[2][0] === link.hide[1][1], "外层 '(https://href)' 紧接在外层 ']' 之后");
+
+  /* children：link 里挂着那张 image */
+  eq(link.children.length, 1, 'link 有一个子节点');
+  eq(link.children[0].type, 'image', '子节点是图片');
+  eq(link.children[0].url, 'i.png', '子节点的地址');
+  deepEq(link.children[0].hide, image.hide, '子节点的 hide 和单独那条 image 一致');
+
+  /* 关键：外层的 '](https://href)' 没有裸露成明文（老 bug 就是这里） */
+  eq(text.slice(link.hide[2][0], link.hide[2][1]), '(https://href)', "外层 '](地址)' 被藏起来了");
+  ok(link.markerEnd >= link.hide[2][1], 'markerEnd 覆盖到外层右括号之后');
+});
+
+test('徽章：真实场景的 wakatime 徽章行也能正确解析', () => {
+  const url = 'https://wakatime.com/badge/user/915e5316-99c6-4563-a483-ef186cf000c9/project/018e705a-a1a7-409a-a849-3013485e6c8e.svg';
+  const text = 'AstrBot 主仓库：[![wakatime](' + url + ')](' + url + ')\n';
+  const r = scan(text);
+  eq(r.inlines.length, 2, '一条 link + 一条 image');
+  eq(r.inlines[0].type, 'link', '外层是 link');
+  eq(r.inlines[1].type, 'image', '内层是 image');
+  eq(r.inlines[0].url, url, '外层地址');
+  eq(r.inlines[1].url, url, '内层图片地址');
+  deepEq(
+    segs(text, r.inlines[0].hide),
+    ['[', ']', '(' + url + ')'],
+    '外层藏三段'
+  );
+  deepEq(
+    segs(text, r.inlines[1].hide),
+    ['![', ']', '(' + url + ')'],
+    '内层藏三段'
+  );
+});
+
+test('徽章：同一行两个徽章，各自独立', () => {
+  const text = '[![x](i.png)](u) 和 [![y](j.png)](v)\n';
+  const r = scan(text);
+  eq(r.inlines.length, 4, '两个徽章各出两条');
+  deepEq(
+    r.inlines.map((x) => x.type),
+    ['link', 'image', 'link', 'image'],
+    '顺序'
+  );
+  deepEq(r.inlines.map((x) => x.url), ['u', 'i.png', 'v', 'j.png'], '地址');
+  deepEq(segs(text, r.inlines[0].hide), ['[', ']', '(u)'], '第一个徽章外层');
+  deepEq(segs(text, r.inlines[2].hide), ['[', ']', '(v)'], '第二个徽章外层');
+});
+
+test('徽章：alt 为空、alt 带空格都正常', () => {
+  const t1 = '[![](i.png)](u)\n';
+  const r1 = scan(t1);
+  eq(r1.inlines.length, 2, '空 alt 的徽章也有 link + image');
+  eq(r1.inlines[0].url, 'u', '外层地址');
+  eq(r1.inlines[1].url, 'i.png', '内层地址');
+  eq(r1.inlines[1].start, r1.inlines[1].end, '空 alt：图片内容起止重合');
+  deepEq(segs(t1, r1.inlines[0].hide), ['[', ']', '(u)'], '外层藏三段');
+  deepEq(segs(t1, r1.inlines[1].hide), ['![', ']', '(i.png)'], '内层藏三段');
+
+  const t2 = '[![a b](i.png)](u)\n';
+  const r2 = scan(t2);
+  eq(r2.inlines.length, 2, 'alt 带空格也有 link + image');
+  eq(r2.inlines[1].start, t2.indexOf('a b'), 'alt 起点');
+  eq(r2.inlines[1].end, t2.indexOf('a b') + 3, 'alt 终点');
+  deepEq(segs(t2, r2.inlines[1].hide), ['![', ']', '(i.png)'], '内层藏三段');
+});
+
+test('徽章：不跨行 —— 跨行的部分不算徽章', () => {
+  /* '[' 和内层图片被换行拆开：整个徽章不成语法 */
+  const t1 = '[!\n[图](i.png)](u)\n';
+  const r1 = scan(t1);
+  eq(r1.inlines.length, 1, '没有徽章（外层 link 不成立），只有第二行那一个普通链接');
+  eq(r1.inlines[0].type, 'link', '是普通链接');
+  eq(r1.inlines[0].url, 'i.png', '地址是第二行图片那个');
+  eq(r1.inlines[0].markerStart, t1.indexOf('[图]'), '起点在第二行');
+  eq(r1.inlines[0].markerEnd, t1.indexOf('(i.png)') + '(i.png)'.length, '终点在第二行图片结束处');
+
+  /* 外层 '](u)' 跑到下一行：徽章不成立，但内层图片仍然算图片 */
+  const t2 = '[![a](i.png)\n](u)\n';
+  const r2 = scan(t2);
+  eq(r2.inlines.length, 1, '只有内层那张图片');
+  eq(r2.inlines[0].type, 'image', '是图片');
+  eq(r2.inlines[0].url, 'i.png', '地址');
+  deepEq(segs(t2, r2.inlines[0].hide), ['![', ']', '(i.png)'], '图片藏三段');
+  eq(r2.inlines[0].children.length, 0, '图片没有子节点');
+});
+
+test('徽章：只支持一层嵌套（两层嵌套的行为写死）', () => {
+  /* 两层嵌套：[ [![a](1.png)](2.png) ](u)
+     当前实现：外层 link 的文字是 '[![a](1.png)]'，
+     只跳过第一层图片；第二个 '[' 没有被藏起来（已知限制，行为写死）。 */
+  const text = '[[![a](1.png)](2.png)](u)\n';
+  const r = scan(text);
+  eq(r.inlines.length, 2, 'link + image 各一条');
+  const link = r.inlines[0];
+  const image = r.inlines[1];
+  eq(link.type, 'link', '外层是 link');
+  eq(link.url, '2.png', '外层地址是中间那层的图片地址');
+  eq(image.type, 'image', '内层是 image');
+  eq(image.url, '1.png', '内层地址是最里面那张图片');
+  deepEq(segs(text, image.hide), ['![', ']', '(1.png)'], '最里层图片藏三段');
+  deepEq(segs(text, link.hide), ['[', ']', '(2.png)'], '外层藏三段');
+  /* 第二个 '['（下标 1）当前没有被藏 —— 记录现状 */
+  eq(text[1], '[', "下标 1 处还留着一个 '['");
+  eq(link.hide[0][1], 1, "外层只藏了下标 0 那一个 '['");
+});
+
+test('行内：独立的图片和普通链接的 hide 三段', () => {
+  const text = '![图](i.png)\n';
+  const r = scan(text);
+  eq(r.inlines.length, 1, '一条');
+  const image = r.inlines[0];
+  eq(image.type, 'image', '是图片');
+  eq(image.url, 'i.png', '地址');
+  deepEq(
+    image.hide,
+    [
+      [text.indexOf('!['), text.indexOf('![') + 2],
+      [text.indexOf('](i.png)'), text.indexOf('](i.png)') + 1],
+      [text.indexOf('(i.png)'), text.indexOf('(i.png)') + '(i.png)'.length],
+    ],
+    '图片 hide 精确到偏移'
+  );
+  deepEq(segs(text, image.hide), ['![', ']', '(i.png)'], '图片藏三段');
+
+  const text2 = '[链](u)\n';
+  const r2 = scan(text2);
+  eq(r2.inlines.length, 1, '一条');
+  const link = r2.inlines[0];
+  eq(link.type, 'link', '是链接');
+  eq(link.url, 'u', '地址');
+  deepEq(
+    link.hide,
+    [
+      [text2.indexOf('['), text2.indexOf('[') + 1],
+      [text2.indexOf('](u)'), text2.indexOf('](u)') + 1],
+      [text2.indexOf('(u)'), text2.indexOf('(u)') + '(u)'.length],
+    ],
+    '链接 hide 精确到偏移'
+  );
+  deepEq(segs(text2, link.hide), ['[', ']', '(u)'], '链接藏三段');
+});
+
+test('行内：强调也有 hide，藏掉两头的标记', () => {
+  const text = '**粗**\n';
+  const r = scan(text);
+  eq(r.inlines.length, 1, '一条');
+  const bold = r.inlines[0];
+  eq(bold.type, 'bold', '是粗体');
+  deepEq(
+    bold.hide,
+    [
+      [text.indexOf('**'), text.indexOf('**') + 2],
+      [text.indexOf('**') + 3, text.indexOf('**') + 5],
+    ],
+    '粗体 hide 是前后两段 **'
+  );
+  deepEq(segs(text, bold.hide), ['**', '**'], '藏的就是两个 **');
+
+  const t2 = '~~删~~\n';
+  const s2 = scan(t2).inlines[0];
+  deepEq(segs(t2, s2.hide), ['~~', '~~'], '删除线也藏两段 ~~');
+
+  const t3 = '*斜*\n';
+  const s3 = scan(t3).inlines[0];
+  deepEq(segs(t3, s3.hide), ['*', '*'], '斜体藏两段 *');
 });
 
 /* ------------------------------------------------------------ 跑一遍 */

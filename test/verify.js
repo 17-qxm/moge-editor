@@ -339,11 +339,18 @@ test('页面里挂了打补丁的 Monaco 与 CSP', async () => {
   assert.ok(panel.webview.html.includes('Content-Security-Policy'), '必须有 CSP');
   assert.ok(/script-src[^;]*nonce-/.test(panel.webview.html), 'script-src 必须带 nonce');
   assert.ok(/worker-src[^;]*blob:/.test(panel.webview.html), 'worker-src 必须允许 blob:');
-  assert.deepStrictEqual(
-    panel.webview.options.localResourceRoots.map((u) => u.fsPath),
-    [path.join(EXT, 'media'), EXT],
-    '本地资源根应是 media/ 与扩展根目录（lib/ 下的扫描器要用）'
+  const roots = panel.webview.options.localResourceRoots.map((u) => u.fsPath);
+  assert.ok(
+    roots.indexOf(path.join(EXT, 'media')) >= 0,
+    '本地资源根要有 media/（编辑器资源）'
   );
+  assert.ok(roots.indexOf(EXT) >= 0, '本地资源根要有扩展根目录（lib/ 下的扫描器要用）');
+  assert.ok(
+    roots.indexOf(EXT) >= 0 && roots.indexOf(path.dirname(doc.fsPath)) >= 0,
+    '本地资源根要有文档所在目录（markdown 里相对路径的图片要靠它加载）'
+  );
+  /* CSP 必须放行远程图片 */
+  assert.ok(/img-src[^;]*https:/.test(panel.webview.html), 'img-src 必须放行 https（远程图片）');
 });
 
 test('init 消息带着文档全文', async () => {

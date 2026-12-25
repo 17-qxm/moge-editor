@@ -161,6 +161,40 @@
   font-style: italic;
 }
 
+/*
+ * 图片本体
+ *
+ * Monaco 的 decoration 插不了 <img>，所以图片是这样画出来的：
+ *   · 图片语法那一段用 .moge-md-hide 藏掉；
+ *   · 同一段前面注入一个零宽字符（span.moge-md-img），
+ *     它的 ::after 用 content:url(...) 把真正的图画出来。
+ *
+ * 每张图的具体规则（URL / 失败占位）由 media/markdown-view.js
+ * 动态注入到 <style id="moge-md-img-style"> 里，
+ * 这里只管通用的盒子与对齐。
+ */
+.monaco-editor .moge-md-img {
+  display: inline-block;
+  vertical-align: middle;
+  line-height: 1;
+  overflow: visible;
+}
+
+/*
+ * 图片盒子：具体宽高由 markdown-view.js 按图片原始比例算好，
+ * 写在每张图自己的规则里（最高 1.4em、最宽 16em，不会撑爆行高）。
+ */
+.monaco-editor .moge-md-img::after {
+  display: inline-block;
+  vertical-align: middle;
+  border-radius: 2px;
+}
+
+/* 加载失败时的占位（markdown-view.js 换掉 url 规则时用） */
+.monaco-editor .moge-md-img.moge-md-img-broken::after {
+  content: '🖼';
+}
+
 /* 代码块语言标签（围栏行上，显示成一个小徽标） */
 .monaco-editor .moge-md-codeblock-lang {
   font-size: 10px;

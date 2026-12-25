@@ -194,19 +194,21 @@
         "moge.theme.palette": {
           "type": "string",
           "enum": [
+            "vscode",
             "moge",
             "paper",
             "ink",
             "mono"
           ],
           "enumDescriptions": [
+            "跟随 VS Code：完全采用 VS Code 当前的配色（明暗那一栏对它无效）",
             "墨阁：纯白 / 纯黑",
             "羊皮纸：暖白 / 深褐",
             "水墨：中性高对比",
             "黑白：极简"
           ],
           "default": "moge",
-          "description": "编辑器配色预设。"
+          "description": "编辑器配色预设。配色预设始终生效；「明暗」决定用预设的浅色版还是深色版（跟随 VS Code 时按 VS Code 当前是深是浅来选）。"
         },
         "moge.theme.background": {
           "type": "string",

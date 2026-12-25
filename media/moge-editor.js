@@ -336,14 +336,30 @@ function applyTheme() {
   let base;
   let colors;
 
-  if (mode === 'vscode') {
-    /* 跟随 VS Code：直接用它的配色 */
+  if (paletteName === 'vscode') {
+    /*
+     * 配色也跟随 VS Code：完全采用它当前的配色
+     * （背景、前景、选区、当前行、行号、空白符、浮层全都跟 VS Code 同一套值）。
+     * 这一档下「明暗」那一栏对它无效 —— 跟的就是 VS Code 现在的样子。
+     */
     const vc = vscodeThemeColors();
     base = isDarkColor(vc.bg) ? 'vs-dark' : 'vs';
     colors = vc;
   } else {
-    /* 固定明暗 + 配色预设 */
-    const dark = mode === 'dark';
+    /*
+     * 配色预设（墨阁 / 羊皮纸 / 水墨 / 黑白）始终生效。
+     * 「明暗」那一栏决定用预设的哪一份：
+     *   · 跟随 VS Code —— 按 VS Code 当前是深是浅来选
+     *   · 暗黑 / 亮色 —— 直接用对应的那一份
+     * 以前「跟随 VS Code」会把配色预设整个盖掉（切羊皮纸没反应），
+     * 现在两件事是分开的：明暗跟着 VS Code，配色照用户选的来。
+     */
+    const dark =
+      mode === 'dark'
+        ? true
+        : mode === 'light'
+          ? false
+          : isDarkColor(vscodeThemeColors().bg);
     base = dark ? 'vs-dark' : 'vs';
     const palette = PALETTES[paletteName] || PALETTES.moge;
     colors = Object.assign({}, palette[dark ? 'dark' : 'light'] || palette.dark);
@@ -499,6 +515,12 @@ let markdownScan = null;
 /* 上一次 refreshMarkdown 时的光标偏移（光标没动就不用重算） */
 let lastMarkdownCaretOffset = -1;
 
+/*
+ * 当前文档所在目录的 webview URI（主进程 init 消息里给的）。
+ * markdown 里的相对图片路径（![](img/a.png)）靠它解析成完整地址。
+ */
+let docBaseUri = '';
+
 /* Ctrl + 滚轮的缩放倍率（1 = 100%），按文件记住 */
 let zoomFactor = 1;
 
@@ -635,6 +657,7 @@ function refreshMarkdown() {
       fontSize: effectiveFontSize(),
       lineHeight,
       caretOffset,
+      baseUri: docBaseUri,
     });
     markdownScan = scan;
     applyCodeHighlight(scan);
@@ -834,6 +857,47 @@ function registerMarkdownEditing() {
   if (markdownEditingRegistered || !editor) return;
   markdownEditingRegistered = true;
   const K = monaco.KeyCode;
+
+  /*
+   * 行首打 '#' → 自动补成 '# '（井号 + 空格）。
+   *
+   * 为什么要这个：Markdown 的标题记号是「井号 + 空格」，
+   * '#标题'（没有空格）在 CommonMark 里根本不算标题 ——
+   * 少了空格，编辑器和 GitHub 上的渲染就对不上了。
+   *
+   * 连着打 '#' 想写成 '## ' 时也能正常打出来：
+   * 已经打过 '#' 的行会继续补成 '## '、'### '……（空格跟着往后挪）。
+   */
+  editor.onKeyDown((e) => {
+    const ev = e.browserEvent;
+    if (!ev || ev.key !== '#') return;
+    if (!settings || settings.markdown === false) return;
+    const m = editor.getModel();
+    const sel = editor.getSelection();
+    if (!m || !sel || !sel.isEmpty()) return;
+    const pos = sel.getPosition();
+    const off = m.getOffsetAt(pos);
+    if (markdownInCodeBlock(off)) return;
+
+    const line = m.getLineContent(pos.lineNumber);
+    const before = line.slice(0, pos.column - 1);
+    const after = line.slice(pos.column - 1);
+    /* 只在「这一行到现在为止只有井号和空白」时补 */
+    if (!/^[#\s]*$/.test(before)) return;
+    if (!/^\s*$/.test(after)) return;
+
+    const n = (before.match(/#/g) || []).length;
+    if (n >= 6) return; /* 六个井号就是最深的标题了，再多就不是标题 */
+    const text = '#'.repeat(n + 1) + ' ';
+    /* 把光标前面那串 '#' 一起换掉（补空格时要把旧空格收回来） */
+    const startOffset = m.getOffsetAt(pos) - before.length;
+    const from = m.getPositionAt(startOffset);
+    const range = new monaco.Range(from.lineNumber, from.column, pos.lineNumber, pos.column);
+    editor.executeEdits('moge-md-heading', [{ range: range, text: text }]);
+    const end = m.getPositionAt(startOffset + text.length);
+    editor.setSelection(new monaco.Selection(end.lineNumber, end.column, end.lineNumber, end.column));
+    ev.preventDefault();
+  });
 
   editor.addAction({
     id: 'moge.mdBackquotePair',
@@ -1163,6 +1227,7 @@ function buildPanel() {
   );
   body.appendChild(
     rowSelect('配色', 'themePalette', [
+      ['vscode', '跟随 VS Code'],
       ['moge', '墨阁'],
       ['paper', '羊皮纸'],
       ['ink', '水墨'],
@@ -1484,6 +1549,8 @@ window.addEventListener('message', (event) => {
     case 'init': {
       settings = msg.settings || settings;
       themeKind = msg.themeKind || themeKind;
+      /* 文档目录的 webview URI（相对图片路径靠它解析） */
+      if (typeof msg.baseUri === 'string') docBaseUri = msg.baseUri;
       createEditor(msg.text || '', msg.eol);
       applyTheme();
       break;
@@ -1493,12 +1560,14 @@ window.addEventListener('message', (event) => {
         settings = settings || msg.settings;
         break;
       }
+      if (typeof msg.baseUri === 'string') docBaseUri = msg.baseUri;
       setModelText(msg.text || '', msg.eol);
       break;
     }
     case 'settings': {
       settings = msg.settings || settings;
       themeKind = msg.themeKind || themeKind;
+      if (typeof msg.baseUri === 'string') docBaseUri = msg.baseUri;
       if (!editor) break;
       editor.updateOptions(buildOptions());
       applyIndentation();
