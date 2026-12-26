@@ -16,6 +16,13 @@
 const vscode = require('vscode');
 const path = require('path');
 const CountWords = require('./lib/count-words.js');
+const Markdown = require('./lib/markdown.js');
+const WordStats = require('./lib/word-stats.js');
+const {
+  isEmptyContentChange,
+  computeMinimalEdit: computeMinimalEditSync,
+  createSerialQueue,
+} = require('./lib/sync-protocol.js');
 
 const VIEW_TYPE = 'moge.editor';
 const SECTION = 'moge';
@@ -43,17 +50,14 @@ function readSettings() {
   const vs = vscode.workspace.getConfiguration('editor');
   const vsTabSize = Number(vs.get('tabSize'));
   const vsInsertSpaces = vs.get('insertSpaces');
-  const vsDetect = vs.get('detectIndentation');
   const indent = follow
     ? {
         tabSize: vsTabSize === 2 || vsTabSize === 4 || vsTabSize === 8 ? vsTabSize : 4,
         insertSpaces: vsInsertSpaces === false ? false : true,
-        detectIndentation: vsDetect === true,
       }
     : {
         tabSize: Number(get('tabSize', 4)) || 4,
         insertSpaces: get('insertSpaces', true) !== false,
-        detectIndentation: !!get('detectIndentation', false),
       };
   return {
     justify: !!get('justify', true),
@@ -63,13 +67,13 @@ function readSettings() {
     mouseWheelZoom: get('mouseWheelZoom', true) !== false,
     zoomSyncToVSCode: !!get('zoomSyncToVSCode', false),
     indentChars: Number(get('indentChars', 2)),
+    indentDisplay: !!get('indentDisplay', false),
     dailyGoal: Number(get('dailyGoal', 0)),
     spaceWidth: get('spaceWidth', 'half'),
     markdown: get('markdown', true) !== false,
     typewriter: !!get('typewriter', false),
     tabSize: indent.tabSize,
     insertSpaces: indent.insertSpaces,
-    detectIndentation: indent.detectIndentation,
     followVSCodeIndent: follow,
     themeMode: get('theme.mode', 'vscode'),
     themePalette: get('theme.palette', 'moge'),
@@ -84,15 +88,9 @@ function readSettings() {
       widgetBg: String(get('theme.widgetBackground', '') || ''),
       widgetBorder: String(get('theme.widgetBorder', '') || ''),
     },
-    language: get('language', 'plaintext'),
     wordWrap: !!get('wordWrap', true),
     wordBreak: get('wordBreak', 'normal'),
     showWhitespace: get('showWhitespace', 'selection'),
-    guides: !!get('guides', false),
-    columnSelection: !!get('columnSelection', false),
-    bracketPairColorization: !!get('bracketPairColorization', false),
-    trimAutoWhitespace: !!get('trimAutoWhitespace', true),
-    insertFinalNewline: !!get('insertFinalNewline', false),
     contentWidth: Number(get('contentWidth', 780)),
   };
 }
@@ -109,19 +107,12 @@ function updateSetting(key, value) {
 /**
  * 求 old → new 的最小替换（公共前后缀裁剪）。
  * 返回 { startOffset, endOffset, text }，偏移都是 UTF-16 码元，和 VS Code 一致。
+ *
+ * 实现放在 lib/sync-protocol.js 里（那边有 18 项单测），
+ * 这里只是转发，免得两份实现走偏。
  */
 function computeMinimalEdit(oldText, newText) {
-  if (oldText === newText) return null;
-  const max = Math.min(oldText.length, newText.length);
-  let start = 0;
-  while (start < max && oldText.charCodeAt(start) === newText.charCodeAt(start)) start++;
-  let endOld = oldText.length;
-  let endNew = newText.length;
-  while (endOld > start && endNew > start && oldText.charCodeAt(endOld - 1) === newText.charCodeAt(endNew - 1)) {
-    endOld--;
-    endNew--;
-  }
-  return { startOffset: start, endOffset: endOld, text: newText.slice(start, endNew) };
+  return computeMinimalEditSync(oldText, newText);
 }
 
 /** 数字加千分位 */
@@ -138,34 +129,54 @@ function todayKey() {
 }
 
 /**
- * 今日新增字数：按「文件 × 日期」记在扩展的全局状态里。
- * 只累计净增加（删字不倒扣）—— 和网页版「今日新增」的口径一致。
+ * 文本统计（口径与网页版一致：汉字逐字 + 英文/数字按词）。
+ *
+ * **字数只有一个口径**：先把链接地址之类的语法尾巴去掉再数
+ * （WordStats.visibleText），webview 侧也用同一份算法 ——
+ * 以前两边各算各的（webview 去掉地址、扩展侧用原文），
+ * 状态栏的数字会来回变，也和面板对不上。
  */
-function addDailyWords(context, uri, delta) {
-  if (!delta || delta <= 0 || !context) return 0;
-  const key = `moge-daily:${todayKey()}:${uri.toString()}`;
-  const store = context.globalState;
-  const current = Number(store.get(key) || 0) + delta;
-  void store.update(key, current);
-  return current;
-}
-
-function readDailyWords(context, uri) {
-  if (!context || !uri) return 0;
-  const key = `moge-daily:${todayKey()}:${uri.toString()}`;
-  return Number(context.globalState.get(key) || 0);
-}
-/** 文本统计（口径与网页版一致：汉字逐字 + 英文/数字按词） */
 function computeStats(text) {
   const t = String(text || '');
   const lines = t ? t.split(/\r\n|\r|\n/) : [];
   return {
-    words: CountWords.countNetWords(t),
+    words: WordStats.countWords(t),
     chars: t.length,
     charsNoSpace: t.replace(/\s/g, '').length,
     lines: lines.length,
     paragraphs: lines.filter((l) => l.trim()).length,
   };
+}
+
+/**
+ * 记一次「今日新增」。
+ *
+ * 按**净增**算：每个文件记录当天首次打开时的字数，当前字数减去它就是这个文件的净增；
+ * 各文件的净增相加是当天的总净增，为负时按 0 显示。
+ * 这样撤销、重复开标签都不会虚增（以前删 1000 字再撤销会得到 +1000）。
+ *
+ * 状态按天存（每天一个 globalState 键），不再「每文件每天一个键」。
+ */
+function addDailyWords(context, uri, currentWords) {
+  if (!context || !uri) return { delta: 0, gain: 0, total: 0 };
+  const r = WordStats.recordFile(
+    context.globalState,
+    WordStats.dayKey(),
+    uri.toString(),
+    Number(currentWords) || 0
+  );
+  return { delta: r.delta, gain: r.gain, total: r.total };
+}
+
+function readDailyWords(context, uri) {
+  if (!context || !uri) return 0;
+  return WordStats.readFileGain(context.globalState, WordStats.dayKey(), uri.toString());
+}
+
+/** 当天所有文件的净增之和（状态栏上的「今日新增」用这个） */
+function readDailyGain(context) {
+  if (!context) return 0;
+  return WordStats.readDailyGain(context.globalState, WordStats.dayKey());
 }
 
 /* ------------------------------------------------------------ webview 页 */
@@ -221,16 +232,6 @@ function editorHtml(webview, extensionUri) {
 </html>`;
 }
 
-function escapeHtml(s) {
-  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;',
-  })[c]);
-}
-
 /* ------------------------------------------------------------ 图片与路径 */
 
 /**
@@ -266,6 +267,10 @@ class EditorSession {
     this.document = document;
     this.panel = panel;
     this.appliedQueue = [];
+    /* 串行写入队列（实现在 lib/sync-protocol.js）：同时只有一个在飞，等待期只留最新一份 */
+    this.queue = createSerialQueue({
+      apply: (text) => this.applyTextNow(text),
+    });
     this.disposables = [];
     this.selection = null;
     this.stats = computeStats(document.getText());
@@ -275,15 +280,47 @@ class EditorSession {
     panel.webview.onDidReceiveMessage((msg) => this.onMessage(msg), null, this.disposables);
     panel.onDidChangeViewState(
       (e) => {
-        if (e.webviewPanel.active) Manager.active = this;
+        if (e.webviewPanel.active) {
+          Manager.active = this;
+        } else {
+          /*
+           * 编辑器失去焦点 —— 把还没落盘的字先写进文档，
+           * 否则切走再切回来可能看到旧内容。
+           */
+          void this.flushPending();
+        }
       },
       null,
       this.disposables
     );
 
+    /*
+     * 保存前把待写入的内容刷出去 ——
+     * 否则「输入完立刻保存」会漏掉最后几个字。
+     */
+    const willSave = vscode.workspace.onWillSaveTextDocument(
+      (e) => {
+        if (e.document !== this.document) return;
+        return this.flushPending();
+      },
+      null,
+      this.disposables
+    );
+    this.disposables.push(willSave);
+
     const sub = vscode.workspace.onDidChangeTextDocument(
       (e) => {
-        if (e.document === this.document) this.onDocumentChanged();
+        if (e.document !== this.document) return;
+        /*
+         * 文档的「未保存」状态变化时，VS Code 也会触发一次这个事件，
+         * 但 contentChanges 是空的（保存时、保存后敲第一个字时各有一次）。
+         *
+         * 要是把它当成外部改动，就会把旧文本推回 webview ——
+         * 用户刚敲的字会被旧文本覆盖，光标还会跳到文首。
+         * 所以空事件直接忽略。
+         */
+        if (!e.contentChanges || isEmptyContentChange(e)) return;
+        this.onDocumentChanged();
       },
       null,
       this.disposables
@@ -323,10 +360,29 @@ class EditorSession {
   postSettings() {
     this.post({
       type: 'settings',
-      settings: readSettings(),
+      settings: this.webviewSettings(),
       themeKind: currentThemeKind(),
       baseUri: this.baseUri(),
     });
+  }
+
+  /**
+   * 下发给 webview 的设置。
+   *
+   * 多带一个 `isMarkdown`：**只有 Markdown 文件才做 markdown 渲染**
+   * （.txt 原样显示）。判断依据是文档的语言（document.languageId），
+   * 所以想在 .txt 里写 markdown，用 VS Code 自带的 files.associations 指定就行。
+   */
+  webviewSettings() {
+    const s = readSettings();
+    s.isMarkdown = this.isMarkdown();
+    return s;
+  }
+
+  /** 这个文档是不是 Markdown（按 VS Code 的语言判断） */
+  isMarkdown() {
+    const id = this.document && this.document.languageId;
+    return id === 'markdown';
   }
 
   postDocText(text) {
@@ -361,7 +417,7 @@ class EditorSession {
           type: 'init',
           text: this.document.getText(),
           eol: this.document.eol,
-          settings: readSettings(),
+          settings: this.webviewSettings(),
           themeKind: currentThemeKind(),
           baseUri: this.baseUri(),
         });
@@ -373,18 +429,9 @@ class EditorSession {
         /* 左上角设置按钮：跳到 VS Code 的设置页并过滤到墨阁 */
         await vscode.commands.executeCommand('workbench.action.openSettings', 'moge');
         break;
-      case 'stats':
-        this.stats = msg.stats || this.stats;
+      case 'selection':
+        /* webview 只报选区；字数一律由扩展侧算 */
         if (msg.selection !== undefined) this.selection = msg.selection || null;
-        /* 今日新增：只累计净增加 */
-        const words = msg.stats && Number(msg.stats.words);
-        if (typeof words === 'number' && !Number.isNaN(words)) {
-          if (this.lastWords === null) this.lastWords = words;
-          else if (words > this.lastWords) {
-            addDailyWords(Manager.context, this.document.uri, words - this.lastWords);
-          }
-          this.lastWords = words;
-        }
         Manager.refreshStatus();
         break;
       case 'space':
@@ -411,9 +458,6 @@ class EditorSession {
         }
         break;
       }
-      case 'openSettings':
-        await vscode.commands.executeCommand('workbench.action.openSettings', 'moge');
-        break;
       case 'setSetting': {
         /* 面板里改了设置 → 写回 VS Code 用户设置（配置变化会推回 webview） */
         const key = SETTING_KEY_MAP[msg.key] || msg.key;
@@ -421,6 +465,14 @@ class EditorSession {
         let value = msg.value;
         if (key === 'indentChars' || key === 'fontSize' || key === 'dailyGoal') {
           value = Math.max(0, Number(value) || 0);
+        }
+        /*
+         * 手动选了缩进宽度，就不再「跟随 VS Code」了 ——
+         * 否则面板写进去的值会被 VS Code 的 editor.tabSize 盖掉，
+         * 看起来就是「点了没反应」。
+         */
+        if (key === 'tabSize' || key === 'insertSpaces') {
+          await updateSetting('followVSCodeIndent', false);
         }
         await updateSetting(key, value);
         break;
@@ -430,8 +482,27 @@ class EditorSession {
     }
   }
 
-  /** webview 改动了内容 → 写回文档 */
-  async applyText(newText) {
+  /**
+   * webview 改动了内容 → 写回文档。
+   *
+   * **串行执行**：一次 applyEdit 往返期间来的新改动，只保留**最新的一份**。
+   * 以前是每次改动都立刻算差异写回去 —— 第二次改动会基于**旧文档**算，
+   * VS Code 发现版本不符会拒绝它，失败分支又把旧文本推回 webview，
+   * 用户刚敲的字就没了（本地不容易碰到，Remote SSH 下往返时间可能超过击键间隔）。
+   *
+   * 队列实现在 lib/sync-protocol.js（那边有单测）。
+   */
+  applyText(newText) {
+    return this.queue.submit(String(newText == null ? '' : newText));
+  }
+
+  /** 等所有待写入的内容都进文档（保存前 / 编辑器失去焦点时用） */
+  flushPending() {
+    return this.queue.flush();
+  }
+
+  /** 真正写一次文档 */
+  async applyTextNow(newText) {
     const cur = this.document.getText();
     if (cur === newText) return;
     const edit = computeMinimalEdit(cur, newText);
@@ -458,12 +529,19 @@ class EditorSession {
     this.scheduleStats();
   }
 
-  /** 统计整份文档开销不小，合并到 400ms 一次（webview 也会自己报一份） */
+  /** 统计整份文档开销不小，合并到 400ms 一次（字数只有这一处算） */
   scheduleStats() {
     if (this.statsTimer) clearTimeout(this.statsTimer);
     this.statsTimer = setTimeout(() => {
       this.statsTimer = null;
       this.stats = computeStats(this.document.getText());
+      /*
+       * 记一次「今日新增」：按净增算（当天首次打开时的字数做基准），
+       * 所以撤销、重复开标签都不会虚增。
+       */
+      addDailyWords(Manager.context, this.document.uri, this.stats.words);
+      /* 把算好的字数发回 webview —— 面板显示用它（两边只有一份口径） */
+      this.post({ type: 'stats', stats: this.stats });
       Manager.refreshStatus();
     }, 400);
   }
@@ -486,6 +564,16 @@ class EditorSession {
 /* --------------------------------------------------------------- 管理器 */
 
 class Manager {
+  /*
+   * 这些静态属性是在 init() 里动态挂上去的，但先显式声明一遍 ——
+   * 否则类型检查会说「Property 'active' does not exist on type 'typeof Manager'」。
+   */
+  static active = null;
+  static sessions = new Set();
+  static context = null;
+  static extensionUri = null;
+  static status = null;
+
   static init(extensionUri, context) {
     Manager.extensionUri = extensionUri;
     Manager.context = context;
@@ -507,7 +595,10 @@ class Manager {
     }
     const stats = s.stats || computeStats(s.document.getText());
     const sel = s.selection;
-    const today = readDailyWords(Manager.context, s.document.uri);
+    /* 目标进度用**当天总数**（一章一个文件时，换一章进度不会归零） */
+    const today = readDailyGain(Manager.context);
+    /* 单个文件的数字放在悬浮提示里 */
+    const fileToday = readDailyWords(Manager.context, s.document.uri);
     const space = s.spaceRatio;
     const indent = readSettings();
     const goal = Number(indent.dailyGoal) || 0;
@@ -575,7 +666,7 @@ function currentThemeKind() {
 function activeMogeSession() {
   const groups = vscode.window.tabGroups;
   const tab = groups && groups.activeTabGroup && groups.activeTabGroup.activeTab;
-  const input = tab && tab.input;
+  const input = tab && /** @type {vscode.TabInputCustom | undefined} */ (tab.input);
   if (!input || input.viewType !== VIEW_TYPE) return null;
   const uri = input.uri ? input.uri.toString() : '';
   for (const s of Manager.sessions) {
@@ -585,27 +676,28 @@ function activeMogeSession() {
 }
 
 /**
- * 找一个已经用「指定编辑器类型」打开某个文件的标签。
+ * 找出所有「用指定编辑器类型打开某个文件」的标签。
  *
  * TabInputCustom 带 viewType，所以能判断某个标签是不是我们的编辑器
  * （TabInputText 没有 viewType，天然就区分开了）。
  *
- * @returns {{group: object, tab: object}|null}
+ * @returns {Array<{group: object, tab: object}>}
  */
-function findTabByUri(uri, viewType) {
+function findTabsByUri(uri, viewType) {
   const groups = vscode.window.tabGroups;
-  if (!groups || !Array.isArray(groups.all)) return null;
+  if (!groups || !Array.isArray(groups.all)) return [];
   const target = uri ? uri.toString() : '';
+  const out = [];
   for (const group of groups.all) {
     const tabs = (group && group.tabs) || [];
     for (const tab of tabs) {
-      const input = tab && tab.input;
+      const input = tab && /** @type {vscode.TabInputCustom | undefined} */ (tab.input);
       if (!input || input.viewType !== viewType) continue;
       const u = input.uri ? input.uri.toString() : '';
-      if (u && u === target) return { group, tab };
+      if (u && u === target) out.push({ group, tab });
     }
   }
-  return null;
+  return out;
 }
 
 /* --------------------------------------------------------------- Provider */
@@ -622,6 +714,8 @@ class MogeEditorProvider {
      *   · 扩展根目录    —— lib/（扫描器和 Node 侧共用一份）
      *   · 文档所在目录  —— markdown 里相对路径的图片（![](img/a.png））要靠它加载，
      *                    不在白名单里 webview 会拒绝读本地文件
+     *   · 工作区目录    —— 常见的 `../assets/a.png` 写法要靠它；
+     *                    文件不在任何工作区里时就没有这一项
      */
     const roots = [
       vscode.Uri.joinPath(this.extensionUri, 'media'),
@@ -630,6 +724,19 @@ class MogeEditorProvider {
     const docDir = documentDirectory(document.uri);
     if (docDir) {
       roots.push(docDir);
+    }
+    /* 文档所属的工作区（可能是多个） */
+    const folder = vscode.workspace.getWorkspaceFolder
+      ? vscode.workspace.getWorkspaceFolder(document.uri)
+      : null;
+    /* 统一成 Uri（WorkspaceFolder 上没有 fsPath，只有 .uri.fsPath） */
+    const wsFolders = folder
+      ? [folder.uri]
+      : (vscode.workspace.workspaceFolders || []).map((f) => f.uri);
+    for (const f of wsFolders) {
+      if (!f) continue;
+      const p = f.fsPath || String(f);
+      if (p && !roots.some((r) => r.fsPath === p)) roots.push(f);
     }
     webviewPanel.webview.options = {
       enableScripts: true,
@@ -700,11 +807,20 @@ function registerCommands() {
     const doc = session.document;
     const text = doc.getText();
     const eol = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
-    /* 去掉每行行首的空白（半角空格 / 制表符 / 全角空格） */
-    const stripped = text
-      .split(/\r\n|\r|\n/)
-      .map((line) => line.replace(/^[ \t\u3000]+/, ''))
-      .join(eol);
+    /*
+     * 只清**普通段落**的行首空白。
+     *
+     * 列表项和围栏代码块的缩进是有结构意义的，清掉就毁了；
+     * 缩进代码块（空行之后缩进 4 格）更是 GitHub 上会整段变成代码的那种。
+     * 扫描器 lib/markdown.js 能分出这些（scanLines().lines[].plain）。
+     */
+    const lines = Markdown.scanLines(text);
+    const out = lines.lines.map((l) => {
+      if (!l.plain || !l.indent) return l.content;
+      return l.content.slice(l.indent);
+    });
+    /* scanLines 给的是「去掉行尾换行的内容」，要按原文的行数拼回去 */
+    const stripped = out.join(eol);
     if (stripped === text) {
       vscode.window.setStatusBarMessage('墨阁：没有需要清除的段首空格', 2500);
       return;
@@ -717,7 +833,7 @@ function registerCommands() {
     );
     const ok = await vscode.workspace.applyEdit(wsEdit);
     vscode.window.setStatusBarMessage(
-      ok ? '墨阁：已清除段首空格' : '墨阁：清除段首空格失败',
+      ok ? '墨阁：已清除段首空格（列表与代码块的缩进保留）' : '墨阁：清除段首空格失败',
       2500
     );
   });
@@ -728,9 +844,22 @@ function registerCommands() {
      *
      * 注意：VS Code 的 `vscode.openWith` **只会新开一个标签**，不会替换当前那个 ——
      * 于是点一下图标，同一个文件就有了两个编辑器。
-     * 这里改成「就地替换」：先记住当前这个原生编辑器的标签，
-     * 用墨阁打开之后把旧的关掉，焦点留在墨阁上。
+     * 这里改成「就地替换」：记住当前这个原生编辑器的标签，
+     * 用墨阁打开之后把旧的关掉（`tabGroups.close(oldTab, true)`），焦点留在墨阁上。
      */
+    const groups = vscode.window.tabGroups;
+    const group = groups.activeTabGroup;
+    const activeTab = group ? group.activeTab : null;
+    const activeInput = activeTab
+      ? /** @type {vscode.TabInputCustom | undefined} */ (activeTab.input)
+      : null;
+
+    /* 已经在墨阁编辑器里了 —— 没什么可切的 */
+    if (activeInput && activeInput.viewType === VIEW_TYPE) {
+      vscode.window.setStatusBarMessage('墨阁：当前已经是墨阁编辑器了。', 2000);
+      return;
+    }
+
     const editor = vscode.window.activeTextEditor;
     if (!editor) {
       vscode.window.showInformationMessage('墨阁：当前没有打开的文本文件。');
@@ -738,26 +867,32 @@ function registerCommands() {
     }
     const uri = editor.document.uri;
 
-    /* 已经有一个墨阁编辑器开着这个文件了 → 直接切过去，别再开一个 */
-    const found = findTabByUri(uri, VIEW_TYPE);
-    if (found) {
-      const cur = vscode.window.tabGroups.activeTabGroup;
-      const oldTab = cur ? cur.activeTab : null;
-      await vscode.window.tabGroups.show(found.group, found.tab);
-      if (oldTab && oldTab !== found.tab && cur && typeof cur.close === 'function') {
-        await cur.close(oldTab, true); /* preserveFocus：别把焦点从墨阁抢走 */
-      }
-      return;
+    /*
+     * 已经开着墨阁编辑器的话，就在它那一组里 openWith ——
+     * VS Code 会复用（reveal）那个已开的编辑器，而不是再开一个。
+     * （要是它还是新开了一个，下面会把多余的关掉，保证只剩一个。）
+     */
+    const found = findTabsByUri(uri, VIEW_TYPE);
+    if (found.length) {
+      await vscode.commands.executeCommand(
+        'vscode.openWith',
+        uri,
+        VIEW_TYPE,
+        found[0].group.viewColumn
+      );
+    } else {
+      await vscode.commands.executeCommand('vscode.openWith', uri, VIEW_TYPE);
     }
 
-    const group = vscode.window.tabGroups.activeTabGroup;
-    const oldTab = group ? group.activeTab : null;
-    await vscode.commands.executeCommand('vscode.openWith', uri, VIEW_TYPE);
-    if (!oldTab || !group || typeof group.close !== 'function') return;
-    const now = vscode.window.tabGroups.activeTabGroup || group;
-    const newTab = now ? now.activeTab : null;
-    if (newTab && newTab !== oldTab) {
-      await now.close(oldTab, true); /* 把原来那个原生编辑器关掉 */
+    /* 把原来那个原生编辑器的标签关掉 —— 这才是「就地替换」的关键 */
+    if (activeTab) {
+      await groups.close(activeTab, true);
+    }
+
+    /* 保证这个文件在墨阁里只剩一个标签（openWith 万一又开了一个） */
+    const left = findTabsByUri(uri, VIEW_TYPE);
+    for (let i = 1; i < left.length; i++) {
+      await groups.close(left[i].tab, true);
     }
   });
 
@@ -846,7 +981,12 @@ function activate(context) {
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (!e.affectsConfiguration(SECTION)) return;
+      /*
+       * 「跟随 VS Code 缩进」开着时，缩进用的是 VS Code 自己的 editor.* ——
+       * 所以改了 editor.tabSize 也要刷新 webview（以前只认 moge.*，
+       * 改了 VS Code 的缩进设置这边纹丝不动）。
+       */
+      if (!e.affectsConfiguration(SECTION) && !e.affectsConfiguration('editor')) return;
       for (const s of Manager.sessions) s.postSettings();
     })
   );

@@ -33,7 +33,6 @@ const FONT_STACK_LATIN_SANS =
  * 实测「一个空格 = 几个汉字宽」（量真实渲染宽度，含 word-spacing 的影响）。
  * 用一个隐藏的 span 量：' ' 的宽度 ÷ '中' 的宽度。
  */
-let spaceCanvas = null;
 function measureRenderedSpaceRatio(host) {
   try {
     const line = document.querySelector('.monaco-editor .view-line');
@@ -67,7 +66,7 @@ const SPACE_TARGET = 0.5;
  * 而 Monaco 的光标 / 选区位置是量 DOM 得到的，所以补完位置依旧准。
  */
 function applySpaceWidth() {
-  const host = document.querySelector('.moge-editor-host');
+  const host = /** @type {HTMLElement | null} */ (document.querySelector('.moge-editor-host'));
   if (!host) return null;
   const mode = (settings && settings.spaceWidth) || 'half';
   if (mode !== 'half') {
@@ -238,14 +237,6 @@ const PALETTES = {
   },
 };
 
-/** 模式：跟随 VS Code / 强制暗黑 / 强制亮色 */
-function resolveMode() {
-  const mode = (settings && settings.themeMode) || 'vscode';
-  if (mode === 'dark') return 'dark';
-  if (mode === 'light') return 'light';
-  return themeKind === 'light' ? 'light' : 'dark';
-}
-
 /**
  * Monaco 的主题颜色**只认 hex**（#rgb / #rrggbb / #rrggbbaa）。
  * 喂给它 transparent 或 rgba()，它会解析失败并回退成刺眼的红 —— 所以这里统一转成 hex。
@@ -402,10 +393,8 @@ function applyTheme() {
 
 function buildOptions() {
   const s = settings;
-  const serif = s.fontFamily !== 'sans';
   return {
     value: '',
-    language: s.language || 'plaintext',
     theme: 'moge-user',
     automaticLayout: true,
     contextmenu: true,
@@ -444,7 +433,6 @@ function buildOptions() {
     occurrencesHighlight: 'off',
     selectionHighlight: false,
     stickyScroll: { enabled: false },
-    columnSelection: !!s.columnSelection,
     rulers: [],
     folding: true,
     showFoldingControls: 'mouseover',
@@ -455,7 +443,6 @@ function buildOptions() {
     autoSurround: 'never',
     matchBrackets: 'never',
     autoIndent: 'none',
-    bracketPairColorization: { enabled: !!s.bracketPairColorization },
     unicodeHighlight: { ambiguousCharacters: false, invisibleCharacters: true },
     wordBreak: s.wordBreak || 'normal',
 
@@ -476,18 +463,10 @@ function buildOptions() {
     renderFinalNewline: 'dimmed',
 
     /* 基础 */
-    /* 缩进用 Monaco 的原生机制：Tab 键插空格还是制表符、宽度多少、要不要自动探测 */
-    tabSize: Number(s.tabSize) || 2,
+    /* 缩进用 Monaco 的原生机制：Tab 键插空格还是制表符、宽度多少 */
+    tabSize: Number(s.tabSize) || 4,
     insertSpaces: s.insertSpaces !== false,
-    detectIndentation: !!s.detectIndentation,
     useTabStops: true,
-    guides: {
-      indentation: !!s.guides,
-      bracketPairs: false,
-      highlightActiveIndentation: !!s.guides,
-    },
-    trimAutoWhitespace: !!s.trimAutoWhitespace,
-    insertFinalNewline: !!s.insertFinalNewline,
     /* 打字机模式要能让最后一行也居中 -> 允许滚过末行 */
     scrollBeyondLastLine: !!s.typewriter,
     smoothScrolling: true,
@@ -585,9 +564,19 @@ function indentSpacesFor(chars) {
 }
 
 /**
- * 接管 Tab 键：
- *   · 光标在**段落最前面**（第 1 列）→ 视为「段首缩进」，插入 N 个汉字宽的缩进；
- *   · 其它位置 → 走 Monaco 原生的 insertTab（按 tabSize / insertSpaces）。
+ * 接管 Tab 键。
+ *
+ * **`.md`（Markdown 文件）**
+ *   · 光标在**普通段落的段首** → 什么都不做。
+ *     以前是插入 4 个空格 —— 按 CommonMark，空行之后缩进 4 格的内容是
+ *     「缩进代码块」，GitHub 会把整段显示成代码，而你在这里看不出来。
+ *     段首缩进现在改成**显示级**的（CSS text-indent，不写进文件）。
+ *   · 光标在**列表项里** → 调整层级（Tab 缩进一级、Shift+Tab 提一级）。
+ *   · 其它位置 → 走 Monaco 原生的 insertTab。
+ *
+ * **`.txt`（纯文本）**
+ *   · 段首按 Tab → 插入 N 个**全角空格**（U+3000）。
+ *     以前是按实测的空格宽度换算成半角空格 —— 换个字体写出来的文件就不一样。
  *
  * addAction 注册的键绑定权重是 1000，比内置命令（100）高，所以能接管 ✓。
  */
@@ -609,24 +598,124 @@ function registerTabAction() {
       const pos = sel.getPosition();
       const before = m.getLineContent(pos.lineNumber).slice(0, pos.column - 1);
       const indentChars = Number(settings && settings.indentChars) || 0;
-      /* 只有在段落最前面（前面没有别的字）才算段首缩进 */
-      if (!indentChars || before.length > 0) {
+      /* 不在段首 → Monaco 原生 */
+      if (before.length > 0) {
         ed.trigger('moge', 'tab', null);
         return;
       }
-      const spaces = indentSpacesFor(indentChars);
+
+      if (markdownEnabled()) {
+        const info = describeLineAt(m, pos);
+        if (info && info.type === 'list') {
+          shiftListLevel(ed, m, pos, +1);
+          return;
+        }
+        /* 普通段落：段首按 Tab 不写进文件（段首缩进是显示级的） */
+        return;
+      }
+
+      /* 纯文本：固定插入 N 个全角空格（不测字体） */
+      if (!indentChars) {
+        ed.trigger('moge', 'tab', null);
+        return;
+      }
       ed.executeEdits('moge-indent', [
         {
           range: new monaco.Range(pos.lineNumber, 1, pos.lineNumber, pos.column),
-          text: ' '.repeat(spaces),
+          text: '\u3000'.repeat(indentChars),
         },
       ]);
       ed.focus();
     },
   });
+
+  /* 列表项里 Shift+Tab：提一级 */
+  editor.addAction({
+    id: 'moge.outdentList',
+    label: '列表项降一级',
+    keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.Tab],
+    precondition: '!editorHasSelection',
+    run: (ed) => {
+      const sel = ed.getSelection();
+      const m = ed.getModel();
+      if (!sel || !m || !sel.isEmpty()) return;
+      const pos = sel.getPosition();
+      if (!markdownEnabled()) return;
+      const info = describeLineAt(m, pos);
+      if (!info || info.type !== 'list') {
+        ed.trigger('moge', 'tab', null);
+        return;
+      }
+      shiftListLevel(ed, m, pos, -1);
+    },
+  });
+}
+
+/** 光标所在那一行的结构信息（扫描器给的；没有扫描器就返回 null） */
+function describeLineAt(model, pos) {
+  const api = globalThis.Markdown;
+  if (!api || typeof api.describeOffset !== 'function' || !model) return null;
+  try {
+    return api.describeOffset(model.getValue(), model.getOffsetAt(pos));
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * 列表项调整层级：一级 = 2 个空格（和扫描器里的层级算法一致）。
+ * 只改这一行的行首缩进（子项跟着一起挪会更复杂，先不动）。
+ */
+function shiftListLevel(ed, model, pos, delta) {
+  const line = model.getLineContent(pos.lineNumber);
+  const indent = (/^[ \t]*/.exec(line) || [''])[0].length;
+  const step = 2;
+  let next;
+  if (delta > 0) {
+    next = ' '.repeat(step) + line;
+  } else {
+    const remove = Math.min(step, indent);
+    next = line.slice(remove);
+  }
+  ed.executeEdits('moge-list-indent', [
+    {
+      range: new monaco.Range(pos.lineNumber, 1, pos.lineNumber, pos.column + indent),
+      text: next.slice(0, next.length - (line.length - indent)),
+    },
+  ]);
+  /* 光标跟着往后（缩进）/ 往前（提级）挪 */
+  const shift = delta > 0 ? step : -Math.min(step, indent);
+  ed.setPosition({ lineNumber: pos.lineNumber, column: Math.max(1, pos.column + shift) });
+  ed.focus();
 }
 
 /* ------------------------------------------------------------ Markdown */
+
+/**
+ * 要不要做 markdown 渲染？
+ *
+ * 两个条件都要满足：
+ *   · 用户没关掉（moge.markdown）
+ *   · **这个文件是 markdown**（主进程按 document.languageId 判断后下发 isMarkdown）
+ *
+ * .txt 原样显示 —— 以前成对的 `*`、`~~` 会被藏掉、行首 `#` 会自动补空格，
+ * 那是「所见非所得」。想在 .txt 里写 markdown，
+ * 用 VS Code 自带的 files.associations 把 .txt 关联到 markdown 就行。
+ */
+function markdownEnabled() {
+  if (!settings) return false;
+  if (settings.markdown === false) return false;
+  return settings.isMarkdown !== false;
+}
+
+/**
+ * 显示级段首缩进的宽度（CSS text-indent）。
+ * 用「汉字」为单位（和 moge.indentChars 一致）：2 个汉字 = 2em。
+ */
+function indentDisplaySize() {
+  const chars = Number(settings && settings.indentChars) || 2;
+  return chars + 'em';
+}
 
 /**
  * Markdown 实时渲染（像 Typora 那样）：
@@ -641,8 +730,12 @@ function refreshMarkdown() {
   const view = globalThis.MarkdownView;
   if (!api || !view) return;
   try {
-    if (!settings || settings.markdown === false) {
-      view.applyMarkdown(editor, model, { blocks: [], inlines: [] }, { fontSize: effectiveFontSize(), lineHeight: 24 });
+    if (!markdownEnabled()) {
+      view.applyMarkdown(editor, model, { blocks: [], inlines: [] }, {
+        fontSize: effectiveFontSize(),
+        lineHeight: 24,
+        indentDisplay: false,
+      });
       applyCodeHighlight(null);
       return;
     }
@@ -658,6 +751,13 @@ function refreshMarkdown() {
       lineHeight,
       caretOffset,
       baseUri: docBaseUri,
+      /*
+       * 显示级的段首缩进（issue #4）：
+       * 段首缩进不再写进文件（按 CommonMark，缩进 4 格会被当成代码块），
+       * 改用 CSS text-indent 显示。默认关闭。
+       */
+      indentDisplay: !!settings.indentDisplay,
+      indentSize: indentDisplaySize(),
     });
     markdownScan = scan;
     applyCodeHighlight(scan);
@@ -665,28 +765,6 @@ function refreshMarkdown() {
     /* 渲染失败不影响编辑 */
     console.warn('[moge] markdown 渲染失败：', e);
   }
-}
-
-/** 统计用的「可见文本」：把链接地址之类的语法尾巴去掉（标记本身不含词，不影响字数） */
-function visibleText(text, scan) {
-  if (!scan || !scan.inlines || !scan.inlines.length) return text;
-  const cuts = [];
-  for (const inl of scan.inlines) {
-    if (inl.type !== 'link' && inl.type !== 'image') continue;
-    if (typeof inl.end === 'number' && typeof inl.markerEnd === 'number' && inl.markerEnd > inl.end) {
-      cuts.push([inl.end, inl.markerEnd]);
-    }
-  }
-  if (!cuts.length) return text;
-  cuts.sort((a, b) => a[0] - b[0]);
-  let out = '';
-  let pos = 0;
-  for (const [from, to] of cuts) {
-    if (from < pos) continue;
-    out += text.slice(pos, from);
-    pos = to;
-  }
-  return out + text.slice(pos);
 }
 
 /* ------------------------------------------------------- 代码块语法高亮 */
@@ -871,7 +949,7 @@ function registerMarkdownEditing() {
   editor.onKeyDown((e) => {
     const ev = e.browserEvent;
     if (!ev || ev.key !== '#') return;
-    if (!settings || settings.markdown === false) return;
+    if (!markdownEnabled()) return;
     const m = editor.getModel();
     const sel = editor.getSelection();
     if (!m || !sel || !sel.isEmpty()) return;
@@ -907,7 +985,7 @@ function registerMarkdownEditing() {
       const m = ed.getModel();
       const sel = ed.getSelection();
       if (!m || !sel) return;
-      if (!settings || settings.markdown === false) {
+      if (!markdownEnabled()) {
         ed.executeEdits('moge-md-pair', [{ range: sel, text: '`' }]);
         return;
       }
@@ -942,7 +1020,7 @@ function registerMarkdownEditing() {
       const m = ed.getModel();
       const sel = ed.getSelection();
       if (!m || !sel) return;
-      if (settings && settings.markdown !== false && sel.isEmpty()) {
+      if (markdownEnabled() && sel.isEmpty()) {
         const pos = sel.getPosition();
         ed.executeEdits('moge-md-pair', [{ range: sel, text: '[]' }]);
         ed.setSelection(new monaco.Selection(pos.lineNumber, pos.column + 1, pos.lineNumber, pos.column + 1));
@@ -960,7 +1038,7 @@ function registerMarkdownEditing() {
       const m = ed.getModel();
       const sel = ed.getSelection();
       if (!m || !sel) return;
-      if (settings && settings.markdown !== false && sel.isEmpty()) {
+      if (markdownEnabled() && sel.isEmpty()) {
         const pos = sel.getPosition();
         const line = m.getLineContent(pos.lineNumber);
         if (line.charAt(pos.column - 1) === ']') {
@@ -1025,18 +1103,6 @@ function countWords(text) {
   return (String(text || '').match(/[㐀-䶿一-鿿]/g) || []).length;
 }
 
-function computeStats(text) {
-  const t = String(text || '');
-  const lines = t ? t.split(/\r\n|\r|\n/) : [];
-  return {
-    words: countWords(t),
-    chars: t.length,
-    charsNoSpace: t.replace(/\s/g, '').length,
-    lines: lines.length,
-    paragraphs: lines.filter((l) => l.trim()).length,
-  };
-}
-
 function pushStats() {
   if (statsTimer) clearTimeout(statsTimer);
   statsTimer = setTimeout(() => {
@@ -1044,16 +1110,17 @@ function pushStats() {
     if (!model) return;
     const sel = editor ? editor.getSelection() : null;
     const selText = sel && !sel.isEmpty() ? model.getValueInRange(sel) : '';
-    /* 字数按「可见文本」算：链接地址之类的语法尾巴不算字 */
-    const visible = visibleText(model.getValue(), markdownScan);
+    /*
+     * **字数由扩展侧算**（那边持有真正的 VS Code 文档）。
+     * webview 只报选区 —— 两边各算各的会让状态栏的数字来回变
+     * （webview 去掉链接地址、扩展侧用原文），也和面板对不上。
+     */
     vscode.postMessage({
-      type: 'stats',
-      stats: computeStats(visible),
+      type: 'selection',
       selection: selText
         ? { words: countWords(selText), chars: selText.length }
         : null,
     });
-    syncPanelStats(computeStats(visible));
     /* 顺带报一下实测的空格宽度（一个空格 = 几个汉字） */
     const ratio = applySpaceWidth();
     if (ratio !== null) vscode.postMessage({ type: 'space', ratio });
@@ -1209,6 +1276,8 @@ function buildPanel() {
       ['4', '4 个汉字'],
     ])
   );
+  /* 显示级段首缩进：只影响显示，不写进文件 */
+  body.appendChild(rowToggle('段首缩进（仅显示）', 'indentDisplay'));
   body.appendChild(
     rowSelect('缩进宽度', 'tabSize', [
       ['2', '2 个空格'],
@@ -1319,9 +1388,9 @@ function buildPanel() {
 /** 把设置与统计同步到面板上的控件 */
 function syncPanel() {
   if (!settings) return;
-  const panel = document.querySelector('.moge-panel');
+  const panel = /** @type {HTMLElement | null} */ (document.querySelector('.moge-panel'));
   if (!panel) return;
-  for (const el of panel.querySelectorAll('[data-key]')) {
+  for (const el of /** @type {NodeListOf<HTMLElement>} */ (panel.querySelectorAll('[data-key]'))) {
     const key = el.dataset.key;
     let v = settings[key];
     if (key === 'indentChars' || key === 'fontSize' || key === 'dailyGoal') v = Number(v) || 0;
@@ -1329,11 +1398,12 @@ function syncPanel() {
       /* 胶囊开关 */
       el.setAttribute('aria-checked', v ? 'true' : 'false');
     } else if (el.tagName === 'SELECT' || el.tagName === 'INPUT') {
-      if (String(el.value) !== String(v)) el.value = String(v);
+      const input = /** @type {HTMLInputElement | HTMLSelectElement} */ (el);
+      if (String(input.value) !== String(v)) input.value = String(v);
     } else el.textContent = String(v);
   }
   /* 缩放倍率（Ctrl + 滚轮） */
-  const zoomTag = panel.querySelector('[data-zoom]');
+  const zoomTag = /** @type {HTMLElement | null} */ (panel.querySelector('[data-zoom]'));
   if (zoomTag) {
     const factor = zoomFactor || 1;
     zoomTag.textContent = factor === 1 ? '' : '×' + factor.toFixed(1);
@@ -1344,7 +1414,7 @@ function syncPanel() {
 /** 把字数同步到面板 */
 function syncPanelStats(stats) {
   if (!stats) return;
-  for (const el of document.querySelectorAll('[data-stat]')) {
+  for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-stat]'))) {
     const v = stats[el.dataset.stat];
     if (typeof v === 'number') el.textContent = v.toLocaleString('zh-CN');
   }
@@ -1384,10 +1454,10 @@ function createFrame(host) {
   frame.appendChild(right);
   host.appendChild(frame);
 
-  /* 宽度：先看记住的，再看设置里的 */
+  /* 宽度：先看记住的，再看设置里的（设置 0 = 满宽） */
   const saved = readState();
-  const configured = Number(settings && settings.contentWidth) || 0;
-  columnWidth = saved && saved.columnWidth ? saved.columnWidth : configured || DEFAULT_WIDTH;
+  const configured = Number(settings && settings.contentWidth);
+  columnWidth = saved && saved.columnWidth ? saved.columnWidth : configured;
   applyColumnWidth(columnWidth);
   /* 缩放倍率也是按文件记住的 */
   zoomFactor = saved && saved.zoomFactor ? saved.zoomFactor : 1;
@@ -1425,10 +1495,46 @@ function createFrame(host) {
   return editorHost;
 }
 
+/**
+ * 按设置里的 moge.contentWidth 重新应用正文列宽。
+ *
+ * 拖过边缘之后记住的宽度优先（那是用户拖出来的）；
+ * 没拖过才用设置值。设置值为 0 = 满宽。
+ */
+function applyContentWidthSetting() {
+  const saved = readState();
+  if (saved && saved.columnWidth) {
+    applyColumnWidth(saved.columnWidth);
+    return;
+  }
+  const configured = Number(settings && settings.contentWidth);
+  applyColumnWidth(Number.isFinite(configured) ? configured : DEFAULT_WIDTH);
+}
+
+/**
+ * 设置正文列宽。
+ *
+ * `px` = 0 表示**满宽**（moge.contentWidth = 0）——
+ * 以前 `configured || DEFAULT_WIDTH` 把 0 变成了 780，满宽根本做不到。
+ */
 function applyColumnWidth(px) {
-  const max = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(px)));
+  const n = Math.round(Number(px) || 0);
+  if (n <= 0) {
+    /* 满宽：不设上限，让它跟着窗口 */
+    columnWidth = 0;
+    if (frame) {
+      frame.style.width = '100%';
+      frame.style.maxWidth = 'none';
+    }
+    if (typeof applyGutterShift === 'function') applyGutterShift();
+    return;
+  }
+  const max = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, n));
   columnWidth = max;
-  if (frame) frame.style.width = max + 'px';
+  if (frame) {
+    frame.style.width = max + 'px';
+    frame.style.maxWidth = 'none';
+  }
   if (typeof applyGutterShift === 'function') applyGutterShift();
 }
 
@@ -1446,18 +1552,27 @@ function applyGutterShift() {
   frame.style.setProperty('--moge-gutter-shift', Math.round(shift) + 'px');
 }
 
+/** @returns {{columnWidth?: number, zoomFactor?: number} | null} */
 function readState() {
   try {
     const s = vscode.getState();
-    return s && typeof s === 'object' ? s : null;
+    return s && typeof s === 'object' ? /** @type {{columnWidth?: number, zoomFactor?: number}} */ (s) : null;
   } catch (_) {
     return null;
   }
 }
 
+/**
+ * 写回 webview 状态。
+ *
+ * **只更新传进来的字段**，其余保留 ——
+ * 以前是整个状态覆盖（writeState({ columnWidth })），
+ * 于是拖一次正文列宽就把缩放倍率弄丢了，重新加载后又回到 100%。
+ */
 function writeState(state) {
   try {
-    vscode.setState(state);
+    const prev = readState() || {};
+    vscode.setState(Object.assign({}, prev, state));
   } catch (_) {
     /* 忽略 */
   }
@@ -1574,9 +1689,16 @@ window.addEventListener('message', (event) => {
       applySpaceWidth();
       applyTheme();
       refreshMarkdown();
+      /* 改了列宽设置要立刻生效（以前只在建编辑器时读一次） */
+      applyContentWidthSetting();
       syncPanel();
       if (settings.typewriter) typewriterCenter();
       else typewriterAnchor = null;
+      break;
+    }
+    case 'stats': {
+      /* 扩展侧算好的字数（唯一口径）→ 面板显示 */
+      if (msg.stats) syncPanelStats(msg.stats);
       break;
     }
     default:

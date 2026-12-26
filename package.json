@@ -163,7 +163,12 @@
             4
           ],
           "default": 2,
-          "markdownDescription": "**段首缩进**（按汉字算）：光标在段落最前面按 Tab，就插入这么多个汉字宽的缩进（0 = 不缩进）。空格宽度不够准时，用汉字数来描述更稳。"
+          "markdownDescription": "**段首缩进**（按汉字算）：纯文本文件里，光标在段落最前面按 Tab，就插入这么多个汉字宽的缩进（0 = 不缩进）。空格宽度不够准时，用汉字数来描述更稳。"
+        },
+        "moge.indentDisplay": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "**显示级段首缩进**：Markdown 文件里，普通段落的首行缩进这么多（按 `moge.indentChars` 的汉字数）。**只影响显示，不写进文件** —— 因为按 CommonMark，段首缩进 4 格会被当成缩进代码块，GitHub 会把整段显示成代码。"
         },
         "moge.dailyGoal": {
           "type": "number",
@@ -255,15 +260,6 @@
           "default": "",
           "markdownDescription": "浮层边框色（留空 = 用配色预设）。"
         },
-        "moge.language": {
-          "type": "string",
-          "enum": [
-            "plaintext",
-            "markdown"
-          ],
-          "default": "plaintext",
-          "description": "Monaco 语言模式。markdown 模式不带语言服务（打包时已裁掉），只是换个高亮。"
-        },
         "moge.wordWrap": {
           "type": "boolean",
           "default": true,
@@ -297,11 +293,6 @@
           "type": "boolean",
           "default": true,
           "description": "按 Tab 键时插入空格（关掉就是插入制表符）。"
-        },
-        "moge.detectIndentation": {
-          "type": "boolean",
-          "default": false,
-          "description": "自动探测文件里已有的缩进方式（开着会覆盖上面的缩进设置）。"
         },
         "moge.spaceWidth": {
           "type": "string",
@@ -341,31 +332,6 @@
           "default": "selection",
           "description": "空白字符显示方式。"
         },
-        "moge.guides": {
-          "type": "boolean",
-          "default": false,
-          "description": "显示缩进参考线。"
-        },
-        "moge.columnSelection": {
-          "type": "boolean",
-          "default": false,
-          "description": "允许列选择（Alt + 拖拽）。"
-        },
-        "moge.bracketPairColorization": {
-          "type": "boolean",
-          "default": false,
-          "description": "括号配色。"
-        },
-        "moge.trimAutoWhitespace": {
-          "type": "boolean",
-          "default": true,
-          "description": "保存时清理行尾空格。"
-        },
-        "moge.insertFinalNewline": {
-          "type": "boolean",
-          "default": false,
-          "description": "文件末尾补一个空行。"
-        },
         "moge.contentWidth": {
           "type": "number",
           "default": 780,
@@ -380,12 +346,18 @@
     "sync": "node scripts/sync-assets.js",
     "build:monaco": "node scripts/monaco-patch.js && node scripts/monaco-build.js",
     "verify": "node test/verify.js",
+    "typecheck": "tsc --noEmit",
+    "typecheck:webview": "tsc --noEmit -p tsconfig.webview.json",
+    "typecheck:all": "npm run typecheck && npm run typecheck:webview",
     "check:webview": "node scripts/run-electron-check.js",
     "package": "npm run sync && node scripts/package.js"
   },
   "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/vscode": "^1.150.0",
     "esbuild": "^0.28.2",
     "monaco-editor": "^0.58.0",
-    "monaco-editor-core": "^0.58.0"
+    "monaco-editor-core": "^0.58.0",
+    "typescript": "^5.9.3"
   }
 }

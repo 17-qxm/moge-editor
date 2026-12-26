@@ -16,7 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow } = require('electron');
-const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ, PROBE_TYPEWRITER, PROBE_CODEBLOCK, PROBE_EDITLOGIC, PROBE_JUSTIFY_MD, PROBE_BADGE, PROBE_REVEAL_SPAN } = require('./harness.js');
+const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_INDENT_TXT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ, PROBE_TYPEWRITER, PROBE_CODEBLOCK, PROBE_EDITLOGIC, PROBE_JUSTIFY_MD, PROBE_BADGE, PROBE_REVEAL_SPAN } = require('./harness.js');
 
 /** #rrggbb -> rgb(r, g, b) */
 function hexToRgb(hex) {
@@ -89,7 +89,7 @@ app.whenReady().then(async () => {
             段首缩进装饰数: m.indentDecorations,
             justifyWrappedLines: m.justifyOption,
             消息序列: m.messages,
-            统计: m.stats[m.stats.length - 1] || null,
+            选区: m.selections[m.selections.length - 1] || null,
             各行: m.lines,
           },
           null,
@@ -104,7 +104,9 @@ app.whenReady().then(async () => {
         fail('没有任何一行被拉伸 —— 两端对齐补丁没生效');
       }
       if (!m.messages.includes('ready')) fail('webview 没有发出 ready');
-      if (!m.messages.includes('stats')) fail('webview 没有发出 stats');
+      if (!m.messages.includes('selection')) {
+        fail('webview 没有发出 selection（选区由 webview 报，字数由扩展侧算）');
+      }
       if (m.justifyOption !== true) fail('Monaco 没认出 justifyWrappedLines 选项（值=' + m.justifyOption + '）');
       if (!/Songti|Source Han|SimSun|serif/i.test(m.fontFamily)) fail('字体不是衬线族: ' + m.fontFamily);
 
@@ -168,15 +170,42 @@ app.whenReady().then(async () => {
         if (radius < 8) fail('开关不是胶囊形（圆角太小）：' + panel.switchRadius);
       }
 
-      /* Tab 在段落最前面 → 插入「2 个汉字」宽的缩进（4 个空格，因为空格 = 0.5 汉字） */
+      /*
+       * Tab 的行为分文件类型：
+       *   · Markdown —— 普通段落段首按 Tab **不写进文件**
+       *     （段首缩进改成显示级的：按 CommonMark，缩进 4 格会被当成代码块）
+       *   · 纯文本 —— 段首按 Tab 插入全角空格
+       */
       const indent = await win.webContents.executeJavaScript(PROBE_INDENT);
       if (!indent || !indent.action) fail('没有接管 Tab 的动作');
       else {
         const spaces = (indent.afterStart.match(/^ +/) || [''])[0].length;
-        if (spaces !== 4) {
-          fail('段首缩进不是 2 个汉字（4 个空格），实际 ' + spaces + ' 个空格：' + JSON.stringify(indent.afterStart));
+        if (spaces !== 0) {
+          fail(
+            'Markdown 段落段首按 Tab 不该写进文件（会变成缩进代码块），实际插了 ' +
+              spaces +
+              ' 个空格：' +
+              JSON.stringify(indent.afterStart)
+          );
         }
       }
+
+      /* 纯文本：段首按 Tab 插入全角空格 */
+      const indentTxt = await win.webContents.executeJavaScript(PROBE_INDENT_TXT);
+      if (!indentTxt || !indentTxt.action) fail('测不了纯文本的 Tab 行为');
+      else if (indentTxt.fullWidth !== 2) {
+        fail(
+          '纯文本段首缩进应是 2 个全角空格，实际 ' +
+            indentTxt.fullWidth +
+            ' 个：' +
+            JSON.stringify(indentTxt.line)
+        );
+      }
+      /* 切回 markdown 模式 */
+      await win.webContents.executeJavaScript(
+        "(() => { window.postMessage({ type: 'settings', settings: window.__mogeSettings, themeKind: 'light' }, '*'); })()"
+      );
+      await new Promise((r) => setTimeout(r, 400));
 
       /* Ctrl + 滚轮缩放 */
       const zoom = await win.webContents.executeJavaScript(PROBE_ZOOM);

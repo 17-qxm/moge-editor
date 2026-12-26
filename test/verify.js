@@ -67,13 +67,16 @@ class FakeUri {
 }
 
 class FakeDocument {
-  constructor(fsPath, text, eol) {
+  constructor(fsPath, text, eol, languageId) {
     this.uri = new FakeUri(fsPath);
     this.fsPath = fsPath;
     this.fileName = path.basename(fsPath);
     this.text = text;
     this.eol = eol || 1; /* 1 = LF, 2 = CRLF */
     this.version = 1;
+    /* 语言（决定要不要做 markdown 渲染）：.md → markdown，其它 → plaintext */
+    this.languageId =
+      languageId || (/\.md$/i.test(fsPath) ? 'markdown' : 'plaintext');
   }
   getText() {
     return this.text;
@@ -95,6 +98,7 @@ class FakeDocument {
 
 const listeners = {
   docChange: [],
+  willSave: [],
   docClose: [],
   config: [],
   theme: [],
@@ -152,13 +156,11 @@ function stubTabGroup() {
       if (i >= 0 && i < vscodeStub.__tabs.length) return vscodeStub.__tabs[i];
       return vscodeStub.__tabs[vscodeStub.__tabs.length - 1] || null;
     },
-    close(tab) {
-      const i = vscodeStub.__tabs.indexOf(tab);
-      if (i < 0) return Promise.resolve(false);
-      vscodeStub.__tabs.splice(i, 1);
-      vscodeStub.__closedTabs.push(tab);
-      return Promise.resolve(true);
-    },
+    /*
+     * 真实的 vscode.TabGroup **没有** close() 方法 ——
+     * 关闭标签要用 vscode.window.tabGroups.close(tab, preserveFocus)。
+     * 这里刻意不实现 TabGroup.close，避免桩把「用错 API」这种错误掩盖掉。
+     */
   };
 }
 
@@ -193,6 +195,10 @@ const vscodeStub = {
       listeners.docChange.push(fn);
       return { dispose() {} };
     },
+    onWillSaveTextDocument(fn) {
+      listeners.willSave.push(fn);
+      return { dispose() {} };
+    },
     onDidCloseTextDocument(fn) {
       listeners.docClose.push(fn);
       return { dispose() {} };
@@ -208,10 +214,20 @@ const vscodeStub = {
       if (!doc) return Promise.resolve(false);
       const start = doc.offsetAt(edit.range.start);
       const end = doc.offsetAt(edit.range.end);
-      doc.text = doc.text.slice(0, start) + edit.text + doc.text.slice(end);
-      doc.version++;
-      for (const fn of listeners.docChange) fn({ document: doc, contentChanges: [] });
-      return Promise.resolve(true);
+      const next = doc.text.slice(0, start) + edit.text + doc.text.slice(end);
+      /* 真实的文本改动**总是**带 contentChanges（空的那次是「未保存状态变了」） */
+      const changes = [{ text: edit.text, rangeOffset: start, rangeLength: end - start }];
+      vscodeStub.__applyCalls.push({ start, end, text: edit.text });
+      /* 可以人为加延迟，模拟慢往返（Remote SSH 下可能超过击键间隔） */
+      const delay = vscodeStub.__applyDelay || 0;
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          doc.text = next;
+          doc.version++;
+          for (const fn of listeners.docChange) fn({ document: doc, contentChanges: changes });
+          resolve(true);
+        }, delay);
+      });
     },
   },
   window: {
@@ -223,7 +239,12 @@ const vscodeStub = {
     /*
      * 标签页：
      *   __tabs —— [{ input: { viewType, uri } }]，viewType 为空表示原生编辑器
-     *   桩里 tabGroups.activeTabGroup 是「当前组」，close() 会把标签从 __tabs 里摘掉
+     *
+     * 真实的 vscode API：
+     *   TabGroups.all            —— 所有分组
+     *   TabGroups.activeTabGroup —— 当前分组
+     *   TabGroups.close(tab, preserveFocus) —— 关标签（TabGroup 自己没有 close）
+     *   TabGroups **没有** show() —— 所以桩里也不实现它
      */
     tabGroups: {
       get activeTabGroup() {
@@ -232,9 +253,12 @@ const vscodeStub = {
       get all() {
         return [stubTabGroup()];
       },
-      show(group, tab) {
-        vscodeStub.__shown = { group, tab };
-        return Promise.resolve();
+      close(tab) {
+        const i = vscodeStub.__tabs.indexOf(tab);
+        if (i < 0) return Promise.resolve(false);
+        vscodeStub.__tabs.splice(i, 1);
+        vscodeStub.__closedTabs.push(tab);
+        return Promise.resolve(true);
       },
       onDidChangeTabs: () => ({ dispose() {} }),
     },
@@ -294,16 +318,26 @@ const vscodeStub = {
     },
     /*
      * 模拟 VS Code 的命令：
-     *   'vscode.openWith' —— 新开一个标签（这正是我们要「就地替换」掉的那个行为）
+     *   'vscode.openWith' —— 用指定的编辑器类型打开。
+     *   真实的 VS Code 在「同一分组里已经有这个资源 + 同样的 viewType」时会**复用**
+     *   （reveal）那个已开的编辑器，而不是再开一个 —— 桩里照这个行为模拟。
      */
     executeCommand(id, ...args) {
       vscodeStub.__executed.push({ id, args });
       if (id === 'vscode.openWith') {
         const uri = args[0];
         const viewType = args[1];
-        const tab = stubTab(viewType, uri && uri.toString ? uri.toString() : String(uri));
-        vscodeStub.__tabs.push(tab);
-        vscodeStub.__activeTabIndex = vscodeStub.__tabs.length - 1;
+        const uriString = uri && uri.toString ? uri.toString() : String(uri);
+        const existing = vscodeStub.__tabs.find(
+          (t) => t.input.viewType === viewType && t.input.uri.toString() === uriString
+        );
+        if (existing) {
+          vscodeStub.__activeTabIndex = vscodeStub.__tabs.indexOf(existing);
+        } else {
+          const tab = stubTab(viewType, uriString);
+          vscodeStub.__tabs.push(tab);
+          vscodeStub.__activeTabIndex = vscodeStub.__tabs.length - 1;
+        }
         return Promise.resolve();
       }
       return Promise.resolve(undefined);
@@ -316,11 +350,14 @@ const vscodeStub = {
   __executed: [],
   __activeTextEditor: undefined,
   __shown: undefined,
+  __applyCalls: [],
+  __applyDelay: 0,
 };
 
 /* 把 require('vscode') 换成桩 */
-const originalLoad = Module._load;
-Module._load = function (request, parent, isMain) {
+const ModuleAny = /** @type {any} */ (Module);
+const originalLoad = ModuleAny._load;
+ModuleAny._load = function (request, parent, isMain) {
   if (request === 'vscode') return vscodeStub;
   return originalLoad.call(this, request, parent, isMain);
 };
@@ -473,11 +510,106 @@ test('外部改动 → 全文推回 webview', async () => {
   const before = panel.posted.length;
 
   doc.text = 'abc（外部改动）\n';
-  for (const fn of listeners.docChange) fn({ document: doc, contentChanges: [] });
+  /* 真实的外部改动是有 contentChanges 的（空的那次是「未保存状态变了」） */
+  for (const fn of listeners.docChange) {
+    fn({
+      document: doc,
+      contentChanges: [{ text: '（外部改动）', rangeOffset: 3, rangeLength: 0 }],
+    });
+  }
 
   const pushed = panel.posted.slice(before).filter((m) => m.type === 'docText');
   assert.strictEqual(pushed.length, 1, '外部改动应推回一次');
   assert.strictEqual(pushed[0].text, 'abc（外部改动）\n');
+});
+
+test('空 contentChanges（保存时的状态变化）→ 不推回，别覆盖用户刚敲的字', async () => {
+  /*
+   * 文档的「未保存」状态变化时 VS Code 会额外触发一次 onDidChangeTextDocument，
+   * 但 contentChanges 是空的（保存时、保存后敲第一个字时各有一次）。
+   * 要是把它当成外部改动，就会把旧文本推回 webview，
+   * 覆盖掉用户刚敲的字、光标跳到文首 —— 所以必须忽略。
+   */
+  const doc = new FakeDocument(path.join(EXT, 'empty.txt'), 'abc\n');
+  docs.set(doc.fsPath, doc);
+  const panel = makePanel();
+  const provider = registeredCustomEditors[0].provider;
+  await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
+  panel.receive({ type: 'ready' });
+  const before = panel.posted.length;
+
+  /* 保存：文档内容没变，只是「未保存」标记变了 */
+  for (const fn of listeners.docChange) fn({ document: doc, contentChanges: [] });
+
+  const pushed = panel.posted.slice(before).filter((m) => m.type === 'docText');
+  assert.strictEqual(pushed.length, 0, '空事件不该把文本推回 webview');
+});
+
+test('连续输入时写入是串行的（慢往返下也不丢字）', async () => {
+  /*
+   * issue #1 的验收：人为给 applyEdit 加 200ms 延迟，连续输入后两侧文本一致。
+   * 以前 applyText 没有排队，第二次改动会基于**旧文档**算差异，
+   * VS Code 发现版本不符会拒绝它 → 失败分支把旧文本推回 webview → 丢字。
+   * 现在写入是串行的，等待期间只保留最新的一份文本。
+   */
+  const doc = new FakeDocument(path.join(EXT, 'slow.txt'), '');
+  docs.set(doc.fsPath, doc);
+  const panel = makePanel();
+  const provider = registeredCustomEditors[0].provider;
+  await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
+  panel.receive({ type: 'ready' });
+
+  vscodeStub.__applyDelay = 200;
+  vscodeStub.__applyCalls = [];
+  try {
+    /* 连着敲 5 下，不等前一次写完 */
+    for (let i = 1; i <= 5; i++) {
+      panel.receive({ type: 'edit', text: '字'.repeat(i) });
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await new Promise((r) => setTimeout(r, 600));
+
+    assert.strictEqual(doc.text, '字'.repeat(5), '最终文本应该是最后一次输入');
+    /*
+     * 串行的意思是：等待期间的中间态被合并了，
+     * 所以 applyEdit 的次数应该远少于 5 次。
+     */
+    assert.ok(
+      vscodeStub.__applyCalls.length <= 3,
+      '等待期间的改动应该被合并，实际写了 ' + vscodeStub.__applyCalls.length + ' 次'
+    );
+  } finally {
+    vscodeStub.__applyDelay = 0;
+  }
+});
+
+test('保存前会把待写入的内容刷进文档（最后几个字不丢）', async () => {
+  /*
+   * issue #1 的验收：输入后立刻保存，最后几个字也写入文件。
+   * 写入是串行的、慢的，所以保存时必须先把队列里的东西冲掉。
+   */
+  const doc = new FakeDocument(path.join(EXT, 'save.txt'), '');
+  docs.set(doc.fsPath, doc);
+  const panel = makePanel();
+  const provider = registeredCustomEditors[0].provider;
+  await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
+  panel.receive({ type: 'ready' });
+
+  vscodeStub.__applyDelay = 200;
+  try {
+    panel.receive({ type: 'edit', text: '最后几个字' });
+    await new Promise((r) => setTimeout(r, 30));
+    /* 还没落盘（往返要 200ms） */
+    assert.notStrictEqual(doc.text, '最后几个字', '这时候应该还没写进去（前提成立）');
+
+    /* 保存：触发 onWillSaveTextDocument，它返回的 Promise 会被 VS Code 等 */
+    const waits = listeners.willSave.map((fn) => fn({ document: doc }));
+    await Promise.all(waits);
+
+    assert.strictEqual(doc.text, '最后几个字', '保存前应该把待写入的内容刷进文档');
+  } finally {
+    vscodeStub.__applyDelay = 0;
+  }
 });
 
 test('最小替换算法', () => {
@@ -521,7 +653,7 @@ test('点状态栏 → 发通知（不是弹页面）', async () => {
   const provider = registeredCustomEditors[0].provider;
   await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
   panel.receive({ type: 'ready' });
-  panel.receive({ type: 'stats', stats: { words: 7, chars: 9, paragraphs: 3, lines: 3 } });
+  /* webview 只报选区了；字数一律由扩展侧从文档算 */
 
   const shown = [];
   const original = vscodeStub.window.showInformationMessage;
@@ -537,7 +669,8 @@ test('点状态栏 → 发通知（不是弹页面）', async () => {
     vscodeStub.window.showInformationMessage = original;
   }
   assert.ok(shown.length === 1, '点状态栏没有发出通知');
-  assert.ok(/7/.test(shown[0]), '通知里没有字数：' + shown[0]);
+  /* 文档是「一行\n两行\n三行\n」→ 6 个字、3 个段落 */
+  assert.ok(/6/.test(shown[0]), '通知里没有字数：' + shown[0]);
   assert.ok(/3/.test(shown[0]), '通知里没有段落数：' + shown[0]);
 });
 
@@ -545,7 +678,7 @@ test('点标题栏图标 → 就地替换当前编辑器（不是新开一个）
   /*
    * vscode.openWith 只会新开一个标签 —— 直接用它的话，
    * 同一个文件会同时开着「原生编辑器」和「墨阁编辑器」两个。
-   * 所以要记住旧标签，开好新的之后把旧的关掉。
+   * 所以要记住旧标签，开好新的之后用 tabGroups.close() 把旧的关掉。
    */
   const doc = new FakeDocument(path.join(EXT, 'icon.md'), '内容\n');
   docs.set(doc.fsPath, doc);
@@ -579,7 +712,7 @@ test('点标题栏图标 → 就地替换当前编辑器（不是新开一个）
   );
 });
 
-test('点标题栏图标 → 已经开着墨阁时就切过去，不再新开', async () => {
+test('点标题栏图标 → 已经开着墨阁时就复用那个，不再新开', async () => {
   const doc = new FakeDocument(path.join(EXT, 'icon2.md'), '内容\n');
   docs.set(doc.fsPath, doc);
   const panel = makePanel();
@@ -597,14 +730,40 @@ test('点标题栏图标 → 已经开着墨阁时就切过去，不再新开', 
 
   await registeredCommands.get('moge.openWithMoge')();
 
+  const opened = vscodeStub.__executed.filter((c) => c.id === 'vscode.openWith');
+  assert.strictEqual(opened.length, 1, '应该复用已开的墨阁编辑器（而不是完全不动）');
+  assert.strictEqual(
+    vscodeStub.__tabs.filter((t) => t.input.viewType === 'moge.editor').length,
+    1,
+    '墨阁编辑器不该多出来一个'
+  );
+  assert.strictEqual(vscodeStub.__tabs.length, 1, '原生编辑器应该被关掉，只剩一个墨阁标签');
+  assert.strictEqual(vscodeStub.__closedTabs[0], nativeTab, '关掉的不是原生那个标签');
+});
+
+test('点标题栏图标 → 当前已经是墨阁编辑器时不动', async () => {
+  const doc = new FakeDocument(path.join(EXT, 'icon3.md'), '内容\n');
+  docs.set(doc.fsPath, doc);
+  const panel = makePanel();
+  const provider = registeredCustomEditors[0].provider;
+  await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
+
+  const mogeTab = stubTab('moge.editor', doc.uri.toString());
+  vscodeStub.__tabs = [mogeTab];
+  vscodeStub.__activeTabIndex = 0;
+  vscodeStub.__closedTabs = [];
+  vscodeStub.__executed = [];
+  /* 自定义编辑器里 activeTextEditor 是 undefined */
+  vscodeStub.__activeTextEditor = undefined;
+
+  await registeredCommands.get('moge.openWithMoge')();
+
   assert.strictEqual(
     vscodeStub.__executed.filter((c) => c.id === 'vscode.openWith').length,
     0,
-    '已经有墨阁编辑器了，不该再 openWith 一次'
+    '已经在墨阁里了，不该再 openWith'
   );
-  assert.ok(vscodeStub.__shown, '应该切到已有的墨阁编辑器');
-  assert.strictEqual(vscodeStub.__shown.tab, mogeTab, '切过去的不是墨阁那个标签');
-  assert.strictEqual(vscodeStub.__closedTabs.length, 1, '原来那个原生编辑器标签没被关掉');
+  assert.strictEqual(vscodeStub.__tabs.length, 1, '不该关掉自己的标签');
 });
 
 test('字数统计口径：汉字逐字 + 英文按词', () => {

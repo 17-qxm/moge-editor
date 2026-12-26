@@ -12,7 +12,7 @@
  * 零构建：同一份文件既能 <script src> 进浏览器（window.CountWords），
  * 也能在 Node 里 require()（module.exports）。
  */
-(function (root, factory) {
+(function (/** @type {any} */ root, factory) {
   var api = factory();
   if (typeof module === 'object' && module.exports) {
     module.exports = api;

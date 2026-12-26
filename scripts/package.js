@@ -130,15 +130,31 @@ function main() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const files = [];
 
-  /* 扩展本体：package.json / extension.js / lib / themes / README */
+  /* 扩展本体：package.json / extension.js / lib / README / LICENSE */
   const keep = ['package.json', 'extension.js', 'README.md', 'CHANGELOG.md', 'LICENSE'];
   for (const name of keep) {
     const full = path.join(ROOT, name);
     if (fs.existsSync(full)) files.push({ name: 'extension/' + name, data: fs.readFileSync(full) });
   }
-  for (const dir of ['lib', 'themes', 'media']) {
+  for (const dir of ['lib', 'media']) {
     const full = path.join(ROOT, dir);
     if (fs.existsSync(full)) collect(full, 'extension/' + dir, files);
+  }
+
+  /* Monaco 的许可文件：media/monaco/ 是构建产物（.gitignore 忽略），
+     所以在打包时直接从 node_modules/monaco-editor-core 注入，
+     保证 .vsix 里带得上第三方许可声明。 */
+  const MONACO_LICENSES = ['LICENSE', 'ThirdPartyNotices.txt'];
+  for (const name of MONACO_LICENSES) {
+    const src = path.join(ROOT, 'node_modules', 'monaco-editor-core', name);
+    if (!fs.existsSync(src)) {
+      console.error(`✗ 缺少 monaco-editor-core/${name}，请先 npm install`);
+      process.exit(1);
+    }
+    files.push({
+      name: 'extension/media/monaco/' + name,
+      data: fs.readFileSync(src),
+    });
   }
 
   /* 清单 */
@@ -166,6 +182,7 @@ function main() {
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE" Addressable="true" />
   </Assets>
 </PackageManifest>
 `;
@@ -177,6 +194,8 @@ function main() {
   <Default Extension="js" ContentType="application/javascript" />
   <Default Extension="md" ContentType="text/markdown" />
   <Default Extension="txt" ContentType="text/plain" />
+  <Default Extension="" ContentType="application/octet-stream" />
+  <Default Extension="LICENSE" ContentType="text/plain" />
   <Default Extension="vsixmanifest" ContentType="text/xml" />
 </Types>
 `;

@@ -17,7 +17,7 @@
 
 - 只要**编辑器内核**：不要 90 种语言定义，也不需要 json/css/html/ts 的语言服务
   （写作编辑器本来也不用）—— 主包 **4.19MB**，比完整包小 400KB；
-- `npm run build:monaco` 先跑 `scripts/monaco-patch.js`（打 5 处补丁，自检锚点是否命中），
+- `npm run build:monaco` 先跑 `scripts/monaco-patch.js`（打 8 处补丁，自检锚点是否命中），
   再跑 `scripts/monaco-build.js`（esbuild 打成单文件 ESM），产物落在 `media/monaco/`；
 - 中文界面字符串来自 monaco-editor-core 自带的 `esm/nls.messages.zh-cn.js` ✓。
 
@@ -32,9 +32,10 @@
 ```bash
 git clone https://github.com/17-qxm/moge-editor.git
 cd moge-editor
-npm install          # 装构建用的 esbuild + monaco-editor-core
+npm install          # 装构建用的 esbuild + monaco-editor-core + 类型检查依赖
 npm run sync         # 打补丁 + 构建 Monaco 到 media/monaco/
 npm run verify       # 离线自检（不启动 VS Code）
+npm run typecheck    # 类型检查（主进程 + webview 分两个 project）
 npm run check:webview  # 真浏览器（Electron）跑一遍 webview 侧并量 DOM
 ```
 
@@ -93,8 +94,9 @@ code --install-extension moge-editor-0.2.0.vsix
 
 > 以前那套「段首缩进」（用注入文本假造出来的缩进，只影响显示）**已删除**：
 > 它和真实缩进会打架，而且会让文件看起来像有缩进、实际没有。
-> 现在缩进一律走 Monaco 的原生机制；要清掉文件里已有的段首空格，
-> 跑命令 **墨阁：清除段首空格**。
+> 现在缩进一律走 Monaco 的原生机制；`.md` 的段首缩进改成了**显示级**的
+> （`moge.indentDisplay`，CSS `text-indent`，不写进文件），
+> 要清掉文件里已有的段首空格，跑命令 **墨阁：清除段首空格**。
 
 ### 3. 界面上的设置按钮
 
@@ -127,11 +129,33 @@ code --install-extension moge-editor-0.2.0.vsix
 
 面板里的改动会**立刻**作用到编辑器（写进 VS Code 的用户设置）。
 
-### 4. 段首缩进按「汉字」算
+### 4. `.md` 与 `.txt` 是两回事
 
-光标在**段落最前面**按 Tab，插入的是「N 个汉字宽」的缩进（默认 2 个汉字）。
-换算靠实测的空格宽度：一个空格 = 0.5 个汉字时，2 个汉字 = 4 个空格；
-字体变了、空格宽度不是 0.5 时，按汉字数换算，缩进宽度始终是 2 个汉字 ✓。
+墨阁按**文档的语言**（`document.languageId`）区分两种文件：
+
+| | `.md`（Markdown） | `.txt`（纯文本） |
+| --- | --- | --- |
+| Markdown 渲染 | 开 | **关**（原样显示，`*`、`~~`、`#` 都是普通字符） |
+| 段首按 Tab | **不写进文件**（普通段落） | 插入 N 个**全角空格**（U+3000） |
+| 列表项里按 Tab | 调整层级（Shift+Tab 提一级） | Monaco 原生 |
+| 行首打 `#` | 自动补成 `# ` | 不补 |
+
+> **为什么 `.md` 的段首按 Tab 不写进文件**：
+> 按 CommonMark，空行之后缩进 4 格的内容是「**缩进代码块**」，
+> GitHub 会把整段显示成代码块 —— 而你在编辑器里一点都看不出来。
+> 所以 `.md` 的段首缩进改成**显示级**的（CSS `text-indent`，`moge.indentDisplay` 开启），
+> 文件内容一个字都不动。
+>
+> 想知道哪些段落「看起来是正文、其实被缩进成了代码块」，
+> 用命令 **墨阁：清除段首空格** —— 它只清普通段落的行首空白，
+> 列表和代码块的缩进原样保留。
+
+`.txt` 里也想用 Markdown 渲染？用 VS Code 自带的关联：
+
+```jsonc
+// settings.json
+"files.associations": { "*.txt": "markdown" }
+```
 
 其它位置的 Tab 走 Monaco 原生行为（`moge.tabSize` / `moge.insertSpaces`）。
 
@@ -317,8 +341,9 @@ code --install-extension moge-editor-0.2.0.vsix
 | `moge.fontFamily` | `serif` | `serif` / `sans` |
 | `moge.fontSize` | `16` | 字号（px） |
 | `moge.lineHeight` | `1.85` | 行高倍数 |
-| `moge.indentChars` | `2` | 段首缩进（**按汉字算**）：光标在段落最前面按 Tab 插入这么多个汉字宽的缩进 |
-| `moge.markdown` | `true` | Markdown 实时渲染（隐藏语法标记，像 Typora 那样） |
+| `moge.indentChars` | `2` | 段首缩进（**按汉字算**）：纯文本里光标在段落最前面按 Tab 插入这么多个**全角空格** |
+| `moge.indentDisplay` | `false` | 显示级段首缩进：Markdown 普通段落首行缩进这么多（**只影响显示，不写进文件**） |
+| `moge.markdown` | `true` | Markdown 实时渲染（隐藏语法标记，像 Typora 那样）；**只对 Markdown 文件生效** |
 | `moge.dailyGoal` | `0` | 每日目标字数（0 = 不设）；状态栏与面板会显示今日进度 |
 | `moge.typewriter` | `false` | 打字机模式 |
 | `moge.theme.mode` | `vscode` | 明暗模式：`vscode` 跟随 VS Code（按它是深是浅来选预设的那一份）/ `dark` 强制暗黑 / `light` 强制亮色 |
@@ -332,23 +357,23 @@ code --install-extension moge-editor-0.2.0.vsix
 | `moge.theme.whitespace` | 空 | 空白字符色覆盖 |
 | `moge.theme.widgetBackground` | 空 | 浮层底色覆盖（查找 / 悬浮提示） |
 | `moge.theme.widgetBorder` | 空 | 浮层边框色覆盖 |
-| `moge.language` | `plaintext` | Monaco 语言模式 |
 | `moge.wordWrap` | `true` | 自动换行 |
 | `moge.wordBreak` | `normal` | 中文断行 |
-| `moge.tabSize` | `4` | 缩进宽度（Tab 键 / 自动缩进用多少空格） |
-| `moge.followVSCodeIndent` | `true` | 缩进跟随 VS Code 自己的 `editor.tabSize` / `insertSpaces` / `detectIndentation`（关掉才用上面这几项） |
+| `moge.tabSize` | `4` | 缩进宽度（Tab 键 / 自动缩进用多少空格）；**默认跟随 VS Code 时这一项不生效**，在面板里改它会自动关掉跟随 |
+| `moge.followVSCodeIndent` | `true` | 缩进跟随 VS Code 自己的 `editor.tabSize` / `insertSpaces`（改 VS Code 的设置也会实时生效） |
 | `moge.insertSpaces` | `true` | 按 Tab 插空格（关掉就插制表符） |
-| `moge.detectIndentation` | `false` | 自动探测文件里已有的缩进方式 |
 | `moge.spaceWidth` | `half` | 一个空格多大：`half` = 0.5 个汉字（中文排版习惯）/ `latin` = 跟随拉丁字体（更窄） |
 | `moge.mouseWheelZoom` | `true` | Ctrl（macOS 是 ⌘）+ 滚轮缩放文字 |
 | `moge.zoomSyncToVSCode` | `false` | 缩放时同步改 VS Code 的 `editor.fontSize`（「跟随 VS Code」） |
 | `moge.showWhitespace` | `selection` | 空白字符显示 |
-| `moge.guides` | `false` | 缩进参考线 |
-| `moge.columnSelection` | `false` | 列选择 |
-| `moge.bracketPairColorization` | `false` | 括号配色 |
-| `moge.trimAutoWhitespace` | `true` | 保存时清理行尾空格 |
-| `moge.insertFinalNewline` | `false` | 末尾补空行 |
 | `moge.contentWidth` | `780` | 正文列宽度（px）；0 = 满宽铺满 |
+
+> **删掉的设置**（以前在列，其实没效果或与说明不符）：
+> `language`（没有 markdown 高亮，只是换了个未知语言 id）、
+> `detectIndentation`（模型是我们自建的，探测不生效）、
+> `trimAutoWhitespace` / `insertFinalNewline`（Monaco 的同名选项与说明不符，
+> 这两件事交给 VS Code 自己的 `files.trimTrailingWhitespace` / `files.insertFinalNewline`）、
+> `guides` / `columnSelection` / `bracketPairColorization`（写作用不到）。
 
 ---
 
@@ -423,13 +448,22 @@ webview 的 CSP 显式放开同源脚本与 worker：
 
 ```
 default-src 'none';
-img-src <cspSource> data:;
+img-src <cspSource> data: https: http:;
 style-src <cspSource> 'unsafe-inline';
 font-src <cspSource> data:;
 script-src <cspSource> 'nonce-…';
 worker-src <cspSource> blob:;
 connect-src <cspSource> blob:;
 ```
+
+> `img-src` 放行了 `https:` / `http:` —— 否则文档里的远程图片（徽章之类）加载不出来。
+> 代价是**打开含远程图片的文档会向那些站点发请求**（带 IP，可能带 Referer）。
+> 这是 Typora / VS Code 预览 Markdown 的常规行为，处理敏感文档时要注意。
+> 相对路径的图片经 `asWebviewUri` 转成本地资源 URI，只读你自己的文件。
+
+> **许可**：本扩展是 MIT（见仓库根目录的 `LICENSE`）。
+> 内含**修改过的 Monaco**（MIT），它的许可证与第三方声明
+> 一并打进 `.vsix`（`media/monaco/LICENSE`、`media/monaco/ThirdPartyNotices.txt`）。
 
 ---
 
@@ -438,9 +472,12 @@ connect-src <cspSource> blob:;
 ```
 moge-editor/
 ├── package.json            扩展清单（customEditors / 命令 / moge.* 设置）
+├── LICENSE                 MIT（本扩展）
 ├── extension.js            主进程：文档 ⇄ webview 双向同步、命令、状态栏字数
 ├── lib/
 │   ├── count-words.js      统一字数算法
+│   ├── word-stats.js       字数口径 + 「今日新增」的净增算法（按天存一份）
+│   ├── sync-protocol.js    同步协议：串行队列、空事件识别、最小替换、停顿合并
 │   └── markdown.js         Markdown 扫描器（与 webview 共用一份）
 ├── media/
 │   ├── moge-editor.js      webview 侧：加载 Monaco、拼写作向选项、打字机、主题、居中正文列
@@ -453,14 +490,18 @@ moge-editor/
 │   ├── count-words.js      同一份字数算法（webview 侧统计用）
 │   └── monaco/             从 monaco-editor-core 打补丁构建的 Monaco（构建产物，不进 git）
 ├── scripts/
-│   ├── monaco-patch.js     ★ 给 monaco-editor-core 打「满行两端对齐」补丁（5 处）
+│   ├── monaco-patch.js     ★ 给 monaco-editor-core 打「满行两端对齐」补丁（8 处）
 │   ├── monaco-build.js     ★ 用 esbuild 打成 media/monaco/monaco.esm.js
 │   ├── sync-assets.js      打补丁 + 构建 + 同步字数算法
 │   ├── package.js          零依赖 .vsix 打包器（自己写的 zip）
 │   └── run-electron-check.js 用 Electron 跑真浏览器检查
+├── tsconfig.json           主进程的类型检查配置
+├── tsconfig.webview.json   webview 侧的类型检查配置
 └── test/
     ├── verify.js           离线自检（桩 vscode API）
     ├── markdown-test.js    扫描器单测（纯 Node）
+    ├── word-stats-test.js  字数与「今日新增」单测
+    ├── sync-protocol-test.js 同步协议单测
     ├── harness.js          模拟 webview 的测试页
     └── electron-check.cjs  真浏览器检查（量 DOM：拉伸、缩进、设置是否生效、markdown 渲染）
 ```
@@ -468,7 +509,7 @@ moge-editor/
 ## 已知限制
 
 - **内核来自 monaco-editor-core，所以没有任何语言定义**：
-  `moge.language = markdown` 只是切个模式，**没有 markdown 高亮 / 大纲 / 折叠**（纯文本写作够用）。
+  Markdown **没有语法高亮 / 大纲 / 折叠**（只有「隐藏语法标记 + 排版」这层渲染，纯文本写作够用）。
   要语言服务的话得换回完整的 `monaco-editor`（主包会大 400KB，且语言服务本身还有 12MB）。
 - 打包的 Monaco 里 `useGpu` 渲染路径下两端对齐不生效（补丁需要 DOM 测量），
   VS Code 的 webview 走的是 DOM 路径，没问题。

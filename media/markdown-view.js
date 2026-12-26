@@ -3,7 +3,7 @@
  *
  * 干的事：把 lib/markdown.js 扫出来的「块 / 行内语法」，翻译成 Monaco 的装饰，
  * 让编辑器看起来像一份排好版的稿子：
- *   · 标题 —— 换字号（用 CSS 变量把上限夹在行高里）+ 隐藏 '#' 记号
+ *   · 标题 —— 换字号（CSS 变量 + 装饰的 fontSize / lineHeight 选项）+ 隐藏 '#' 记号
  *   · 加粗 / 斜体 / 删除线 / 行内代码 —— 上样式 + 隐藏记号
  *   · 链接 —— 文字留样式，方括号与 '(地址)' 整段隐藏
  *   · 图片 —— 从 '!' 到右括号整段隐藏
@@ -15,7 +15,7 @@
  *     所以隐藏之后光标 / 选区依然落在正确的地方；
  *   · 零依赖、纯 CommonJS（也能 <script src> 进浏览器拿 globalThis.MarkdownView）。
  */
-(function (root, factory) {
+(function (/** @type {any} */ root, factory) {
   var api = factory();
   if (typeof module === 'object' && module.exports) {
     module.exports = api;
@@ -26,11 +26,22 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  /* 标题相对正文字号的倍数（h1 .. h6） */
-  var HEADING_RATIO = [1.6, 1.4, 1.25, 1.15, 1.08, 1.05];
+  /* 标题相对正文字号的倍数（h1 .. h6）——与 markdown.css 里的兜底值一致 */
+  var HEADING_RATIO = [1.8, 1.5, 1.3, 1.15, 1.08, 1.05];
+
+  /* 标题行高 = 字号 × 这个倍数（Monaco 的行高是固定的，字号一大就得有更高的行） */
+  var HEADING_LINE_RATIO = 1.65;
+
+  /* 字号下限（太小就没法看了） */
+  var MIN_FONT_SIZE = 8;
+
+  /* Monaco 的 LINE_HEIGHT_CEILING：装饰的 lineHeight（行高倍数）上限 */
+  var MAX_LINE_HEIGHT_MULTIPLIER = 300;
 
   /* 每个 model 记住上一批装饰 id，下次 deltaDecorations 换掉 */
   var decorationIds = new WeakMap();
+  /* 每个 model 记住上一批装饰的内容（缩进开关时用来强制重画） */
+  var lastDecos = new WeakMap();
 
   /* ------------------------------------------------------------ 图片 */
 
@@ -310,16 +321,25 @@
       };
     }
 
-    function push(start, end, className, base) {
+    function push(start, end, className, base, extra) {
       var r = range(start, end);
       if (!r) return;
+      var opts = {
+        inlineClassName: className,
+        description: describe(base || className.split(' ')[0]),
+        inlineClassNameAffectsLetterSpacing: false,
+      };
+      /* 额外的装饰选项（fontSize / lineHeight …） */
+      if (extra) {
+        for (var k in extra) {
+          if (!Object.prototype.hasOwnProperty.call(extra, k)) continue;
+          if (extra[k] === null || extra[k] === undefined) continue;
+          opts[k] = extra[k];
+        }
+      }
       decos.push({
         range: r,
-        options: {
-          inlineClassName: className,
-          description: describe(base || className.split(' ')[0]),
-          inlineClassNameAffectsLetterSpacing: false,
-        },
+        options: opts,
       });
     }
 
@@ -361,6 +381,62 @@
       /* 上样式 */
       style: function (start, end, className, base) {
         push(start, end, className, base);
+      },
+
+      /*
+       * 标题的字号 / 行高（由 applyMarkdown 塞进来）。
+       *   headingSize(level)          —— 该级标题的字号（px）
+       *   headingLineMultiplier(level)—— 该级标题的行高倍数（相对编辑器行高）
+       */
+      headingSizes: null,
+      baseLineHeight: 0,
+      setHeading: function (sizes, lineHeight) {
+        this.headingSizes = Array.isArray(sizes) ? sizes : null;
+        this.baseLineHeight = isNum(lineHeight) && lineHeight > 0 ? lineHeight : 0;
+      },
+      headingSize: function (level) {
+        var s = this.headingSizes;
+        if (!s || !s.length) return 0;
+        var idx = Math.round(clamp(level || 1, 1, s.length)) - 1;
+        return s[idx] || 0;
+      },
+      headingLineMultiplier: function (level) {
+        var size = this.headingSize(level);
+        var base = this.baseLineHeight;
+        if (!size || !base) return 0;
+        /* 行高 = 字号 × HEADING_LINE_RATIO（至少不低于正文行高） */
+        var row = Math.round(size * HEADING_LINE_RATIO);
+        if (row < base) row = base;
+        var mult = row / base;
+        if (mult > MAX_LINE_HEIGHT_MULTIPLIER) mult = MAX_LINE_HEIGHT_MULTIPLIER;
+        if (mult < 0.1) mult = 0.1;
+        return mult;
+      },
+
+      /*
+       * 上样式 + 改这一段的字号 / 行高（Monaco 0.58 的装饰选项）。
+       *   fontSize  —— 字符串（'28.8px'），告诉 Monaco 这段文字是多大字号
+       *   lineHeight —— 行高**倍数**（相对于编辑器的行高），上限 300
+       * 用它给标题撑出足够的行高，字号放大后就不会被裁掉。
+       */
+      styleFont: function (start, end, className, base, fontSize, lineHeight) {
+        var extra = /** @type {{fontSize: string, lineHeight?: number} | null} */ (null);
+        if (isNum(fontSize) && fontSize > 0) extra = { fontSize: fontSize + 'px' };
+        if (extra && isNum(lineHeight) && lineHeight > 0) {
+          extra.lineHeight = Math.min(lineHeight, MAX_LINE_HEIGHT_MULTIPLIER);
+        }
+        push(start, end, className, base, extra);
+      },
+
+      /*
+       * 段落首行标记：给「普通段落的第一行」打一个 class，
+       * 显示级的段首缩进（CSS text-indent）靠它定位。
+       *
+       * 只盖住第一个字符 —— 一个 model 行折行后会变成好几个 .view-line，
+       * 标记如果盖满整行，后面的折行也会被当成「首行」缩进。
+       */
+      markParagraphStart: function (start) {
+        push(start, start + 1, 'moge-md-para', 'moge-md-para');
       },
 
       /* 整行样式：className 套在 .view-line 那一行上（背景才铺满整行） */
@@ -542,7 +618,21 @@
     switch (block.type) {
       case 'heading': {
         var lvl = Math.round(clamp(block.level || 1, 1, 6));
-        b.style(start, end, 'moge-md-heading moge-md-h' + lvl, 'moge-md-heading');
+        /*
+         * 字号 + 行高一起给（Monaco 0.58 的装饰选项）：
+         *   fontSize  —— 这段标题的字号（'28.8px'）
+         *   lineHeight —— 行高**倍数**（相对编辑器的行高），
+         *                按「行高 = 字号 × HEADING_LINE_RATIO」算。
+         * 放大后的标题因此有足够的行高，不会挤在一起 / 被裁掉。
+         */
+        b.styleFont(
+          start,
+          end,
+          'moge-md-heading moge-md-h' + lvl,
+          'moge-md-heading',
+          b.headingSize(lvl),
+          b.headingLineMultiplier(lvl)
+        );
         b.hideBlockMarker(block.marker, 'moge-md-heading');
         break;
       }
@@ -618,8 +708,18 @@
         }
         break;
       }
+      case 'paragraph':
+        /*
+         * 段落：显示级的段首缩进靠一个标记定位。
+         * 只给「普通段落」打（plain 为真 = 不在列表里）；
+         * 列表里的段落（inList）、引用、代码块、标题、表格都不打。
+         */
+        if (block.plain !== false && !block.inList) {
+          b.markParagraphStart(start);
+        }
+        break;
       default:
-        /* paragraph 不加装饰 */
+        /* 其它块不加装饰 */
         break;
     }
   }
@@ -690,25 +790,50 @@
   }
 
   /**
-   * 把标题字号写成 CSS 变量（--moge-md-h1-size .. --moge-md-h6-size）。
-   * Monaco 的行高是固定的，字号超过行高会被裁掉，所以上限夹在 lineHeight - 2。
+   * 各级标题的字号（px）。
+   *
+   * 以前这里把字号夹在「行高 − 2」以内（注释说 Monaco 的行高是固定的，
+   * 字号超过行高会被裁掉），于是 h1 最多也就是行高 − 2，而不是真正的
+   * 标题比例。现在字号按正常比例来（与 HEADING_RATIO 一致），
+   * 行高不够的问题交给装饰的 lineHeight 选项解决（见 applyBlock 的 heading）。
    */
-  function applyHeadingSizes(editor, model, options) {
+  function headingSizes(options) {
+    options = options || {};
+    var fontSize = Number(options.fontSize) || 16;
+    var sizes = [];
+    for (var i = 0; i < HEADING_RATIO.length; i++) {
+      var size = HEADING_RATIO[i] * fontSize;
+      if (size < MIN_FONT_SIZE) size = MIN_FONT_SIZE;
+      sizes.push(Math.round(size * 10) / 10);
+    }
+    return sizes;
+  }
+
+  /** 编辑器的行高（px）——装饰的 lineHeight 是「行高倍数」，要拿它换算 */
+  function baseLineHeight(options) {
+    options = options || {};
+    var lh = Number(options.lineHeight) || 0;
+    if (lh <= 0) {
+      var fs = Number(options.fontSize) || 16;
+      lh = Math.round(fs * 1.85);
+    }
+    return lh;
+  }
+
+  /**
+   * 把标题字号写成 CSS 变量（--moge-md-h1-size .. --moge-md-h6-size）。
+   *
+   * 这条 CSS 变量通道一直都在用（markdown.css 里 font-size: var(...)），
+   * 留着它：两条路（CSS 变量 / 装饰的 fontSize）给出的数值一致，不会打架。
+   */
+  function applyHeadingSizes(editor, model, options, sizes) {
     var host = getContainer(editor, model);
     if (!host || !host.style || typeof host.style.setProperty !== 'function') return;
 
-    var fontSize = Number(options.fontSize) || 16;
-    var lineHeight = Number(options.lineHeight) || 0;
-    var cap = lineHeight > 0 ? lineHeight - 2 : Infinity;
-    if (cap < 1) cap = 1;
-
-    for (var i = 0; i < HEADING_RATIO.length; i++) {
-      var size = HEADING_RATIO[i] * fontSize;
-      if (size > cap) size = cap;
-      size = Math.round(size * 10) / 10;
-      if (size < 1) size = 1;
+    var list = sizes || headingSizes(options);
+    for (var i = 0; i < list.length; i++) {
       try {
-        host.style.setProperty('--moge-md-h' + (i + 1) + '-size', size + 'px');
+        host.style.setProperty('--moge-md-h' + (i + 1) + '-size', list[i] + 'px');
       } catch (_) {
         /* 老浏览器不支持自定义属性，忽略 */
       }
@@ -716,6 +841,74 @@
   }
 
   /* ------------------------------------------------------------ 对外接口 */
+
+  /**
+   * 开关「显示级的段首缩进」（issue #4）。
+   *
+   * 只是给编辑器容器加一个 class（.moge-indent-display），
+   * CSS（media/markdown.css）看到它就给普通段落的首行加 text-indent。
+   * 文件内容一个字也不动 —— 真正的「按 Tab 插什么」由主 agent 那边决定。
+   *
+   * @param {object}  editor   Monaco 编辑器
+   * @param {object}  model    模型（容器拿不到时的备用）
+   * @param {boolean} enabled  开 / 关（默认关）
+   * @param {object}  options  { indentSize: '2em' } 可选，缩进宽度
+   * @param {boolean} skipRerender 内部用：装饰马上要重贴时不用再强制重画
+   * @returns {boolean} 有没有找到容器
+   */
+  function setIndentDisplay(editor, model, enabled, options, skipRerender) {
+    var host = getContainer(editor, model);
+    if (!host) return false;
+    var on = !!enabled;
+    try {
+      if (host.classList) {
+        host.classList.toggle('moge-indent-display', on);
+      } else if (on) {
+        host.className = String(host.className || '') + ' moge-indent-display';
+      } else {
+        host.className = String(host.className || '').replace(/\s*moge-indent-display\b/g, '');
+      }
+    } catch (_) {
+      return false;
+    }
+    var size = options && options.indentSize;
+    if (size && host.style && typeof host.style.setProperty === 'function') {
+      try {
+        host.style.setProperty('--moge-md-indent-size', String(size));
+      } catch (_) {
+        /* 忽略 */
+      }
+    }
+    /*
+     * 缩进是纯 CSS 改的，Monaco 不知道这一行变宽了 ——
+     * 两端对齐的字距是渲染时算的，不重画就会按旧宽度算，右边缘会歪。
+     * 所以这里把上一批装饰原样再贴一遍，逼 Monaco 重画这一屏。
+     */
+    if (!skipRerender) {
+      rerender(model);
+    }
+    if (editor && typeof editor.layout === 'function') {
+      try {
+        editor.layout();
+      } catch (_) {
+        /* 忽略 */
+      }
+    }
+    return true;
+  }
+
+  /** 把上一批装饰原样再贴一遍，强制 Monaco 重画（缩进开关后要用） */
+  function rerender(model) {
+    if (!model || typeof model.deltaDecorations !== 'function') return;
+    var decos = lastDecos.get(model);
+    if (!decos || !decos.length) return;
+    var ids = decorationIds.get(model) || [];
+    try {
+      decorationIds.set(model, model.deltaDecorations(ids, decos) || []);
+    } catch (_) {
+      /* 忽略 */
+    }
+  }
 
   /**
    * 把扫描结果应用到编辑器上。
@@ -736,14 +929,23 @@
     var blocks = Array.isArray(result.blocks) ? result.blocks : [];
     var inlines = Array.isArray(result.inlines) ? result.inlines : [];
 
-    /* 1. 标题字号 */
-    applyHeadingSizes(editor, model, options);
+    /* 1. 标题字号：CSS 变量 + 装饰选项（fontSize / lineHeight） */
+    var sizes = headingSizes(options);
+    var baseLh = baseLineHeight(options);
+    applyHeadingSizes(editor, model, options, sizes);
+
+    /* 1b. 显示级的段首缩进开关（默认关闭，只有显式传 true 才开） */
+    if (typeof options.indentDisplay === 'boolean') {
+      setIndentDisplay(editor, model, options.indentDisplay, options, true);
+    }
 
     /* 2. 块 + 行内 -> 装饰 */
     var ctx = createContext(model);
     var b = createBuilder(ctx);
     /* 文档目录的 webview URI（相对图片路径靠它解析） */
     b.setBaseUri(options.baseUri);
+    /* 标题的字号 / 行高（装饰选项要用） */
+    b.setHeading(sizes, baseLh);
 
     /*
      * Typora 式编辑：光标在哪个语法块里，就只露出那个块的源码。
@@ -795,6 +997,7 @@
       ids = [];
     }
     decorationIds.set(model, ids);
+    lastDecos.set(model, b.decos);
     return ids;
   }
 
@@ -809,11 +1012,13 @@
       ids = [];
     }
     decorationIds.delete(model);
+    lastDecos.delete(model);
     return ids;
   }
 
   return {
     applyMarkdown: applyMarkdown,
     clearMarkdown: clearMarkdown,
+    setIndentDisplay: setIndentDisplay,
   };
 });

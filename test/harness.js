@@ -42,23 +42,17 @@ const SETTINGS = {
   indentChars: 2,
   tabSize: 4,
   insertSpaces: true,
-  detectIndentation: false,
   followVSCodeIndent: false,
   spaceWidth: process.env.MOGE_SPACE_WIDTH || 'half',
   markdown: true,
+  isMarkdown: true,
   typewriter: false,
   themeMode: process.env.MOGE_THEME_MODE || 'vscode',
   themePalette: process.env.MOGE_THEME_PALETTE || 'moge',
   themeColors: process.env.MOGE_THEME_BG ? { bg: process.env.MOGE_THEME_BG } : {},
-  language: 'plaintext',
   wordWrap: true,
   wordBreak: 'normal',
   showWhitespace: 'selection',
-  guides: false,
-  columnSelection: false,
-  bracketPairColorization: false,
-  trimAutoWhitespace: true,
-  insertFinalNewline: false,
   contentWidth: 780,
 };
 
@@ -175,7 +169,8 @@ const MEASURE = `(() => {
     lineHeight: lines.length ? getComputedStyle(lines[0]).lineHeight : '',
     indentDecorations: document.querySelectorAll('.moge-paragraph-indent').length,
     messages: msgs.map((m) => m.type),
-    stats: msgs.filter((m) => m.type === 'stats').map((m) => m.stats),
+    /* 字数现在由扩展侧算，webview 只报选区 */
+    selections: msgs.filter((m) => m.type === 'selection').map((m) => m.selection),
     pageErrors: window.__consoleErrors || [],
     /* getOption 只认选项对象 / 数字 id，配置项要问 getRawOptions */
     justifyOption: window.__mogeEditor ? window.__mogeEditor.getRawOptions().justifyWrappedLines : null,
@@ -293,7 +288,12 @@ const PROBE_PANEL = `(() => {
   return result;
 })()`;
 
-/** Tab 在段落最前面 → 插入「N 个汉字」宽的缩进 */
+/**
+ * Tab 的行为（分文件类型）：
+ *   · Markdown —— 普通段落段首按 Tab **不写进文件**（段首缩进改成显示级的，
+ *     因为按 CommonMark 缩进 4 格会被当成代码块）；列表项里按 Tab 调层级。
+ *   · 纯文本 —— 段首按 Tab 插入 N 个**全角空格**（U+3000）。
+ */
 const PROBE_INDENT = `(() => {
   const ed = window.__mogeEditor;
   if (!ed) return null;
@@ -308,6 +308,32 @@ const PROBE_INDENT = `(() => {
   ed.setPosition({ lineNumber: 2, column: 3 });
   action.run();
   return { action: true, afterStart, second: m.getLineContent(2) };
+})()`;
+
+/** 纯文本（.txt）里 Tab 插全角空格 */
+const PROBE_INDENT_TXT = `(async () => {
+  const ed = window.__mogeEditor;
+  if (!ed) return null;
+  const m = ed.getModel();
+  const action = ed.getAction('moge.insertIndent');
+  if (!action) return { action: false };
+  /* 切成纯文本模式（isMarkdown = false）—— 消息是异步的，要等它生效 */
+  window.postMessage({
+    type: 'settings',
+    settings: Object.assign({}, window.__mogeSettings, { isMarkdown: false }),
+    themeKind: 'light',
+  }, '*');
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (let i = 0; i < 20; i++) {
+    await sleep(100);
+    if (!window.__mogeSettings.isMarkdown) break;
+  }
+  await sleep(200);
+  m.setValue('段落第一行');
+  ed.setPosition({ lineNumber: 1, column: 1 });
+  action.run();
+  const line = m.getLineContent(1);
+  return { action: true, line, fullWidth: (line.match(/^\\u3000+/) || [''])[0].length };
 })()`;
 
 /** Ctrl + 滚轮缩放 */
@@ -610,6 +636,7 @@ module.exports = {
   PROBE_DRAG,
   PROBE_PANEL,
   PROBE_INDENT,
+  PROBE_INDENT_TXT,
   PROBE_ZOOM,
   PROBE_PANEL_POS,
   PROBE_MARKDOWN,

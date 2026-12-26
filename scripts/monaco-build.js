@@ -86,6 +86,7 @@ async function main() {
 
   fs.mkdirSync(OUT, { recursive: true });
 
+  /** @type {import('esbuild').BuildOptions} */
   const common = {
     bundle: true,
     format: 'esm',
@@ -151,7 +152,7 @@ async function main() {
   fs.writeFileSync(path.join(OUT, 'entry.js'), `import './monaco.esm.js?v=${stamp}';\n`, 'utf8');
 
   const files = fs
-    .readdirSync(OUT, { recursive: true })
+    .readdirSync(OUT, { recursive: true, encoding: 'utf8' })
     .filter((f) => fs.statSync(path.join(OUT, f)).isFile())
     .map((f) => `  ${f}  ${(fs.statSync(path.join(OUT, f)).size / 1024).toFixed(0)} KB`)
     .join('\n');

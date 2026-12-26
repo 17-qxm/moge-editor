@@ -9,7 +9,7 @@
  *   有失败   → 退出码 1
  */
 
-const { scan, lineMarkers } = require('../lib/markdown.js');
+const { scan, lineMarkers, isPlainParagraph, scanLines, describeOffset } = require('../lib/markdown.js');
 
 /* ------------------------------------------------------- 迷你断言 */
 
@@ -583,6 +583,131 @@ test('行内：强调也有 hide，藏掉两头的标记', () => {
   const t3 = '*斜*\n';
   const s3 = scan(t3).inlines[0];
   deepEq(segs(t3, s3.hide), ['*', '*'], '斜体藏两段 *');
+});
+
+/* ---------------------------------------------------- 缩进代码块相关 */
+
+test('缩进代码块：空行之后缩进 4 格算代码块，不是普通段落', () => {
+  const text = '正常段落\n\n    缩进四格的正文\n';
+  const r = scan(text);
+  eq(r.blocks.length, 2, '段落 + 缩进代码块');
+  const b = r.blocks[1];
+  eq(b.type, 'code', '缩进 4 格是代码块');
+  eq(b.indented, true, '是缩进代码块（不是围栏代码块）');
+  eq(b.info, '', '缩进代码块没有语言');
+  eq(b.plain, false, '不是普通段落');
+  eq(b.start, text.indexOf('    缩进'), '起始偏移在缩进处');
+  eq(b.end, text.length - 1, '结束在最后一行末尾');
+  eq(isPlainParagraph(b), false, 'isPlainParagraph 说是 false');
+  eq(isPlainParagraph(r.blocks[0]), true, '上面那个段落是普通段落');
+});
+
+test('缩进代码块：内容里不识别行内语法（和围栏代码块一致）', () => {
+  const r = scan('    **粗** 和 `码` 还有 [链](http://a)\n');
+  eq(r.blocks.length, 1, '只有一个块');
+  eq(r.blocks[0].type, 'code', '是代码块');
+  eq(r.inlines.length, 0, '缩进代码块里一个字都不能当行内语法');
+});
+
+test('缩进代码块：内部相对缩进保留，空行也算在块里', () => {
+  const text = '    第一行\n        相对缩进\n\n    第三行\n';
+  const r = scan(text);
+  eq(r.blocks.length, 1, '空行不打断缩进代码块');
+  const b = r.blocks[0];
+  eq(b.type, 'code', '是代码块');
+  eq(b.indented, true, '是缩进代码块');
+  eq(b.start, 0, '起始偏移');
+  eq(b.end, text.indexOf('第三行') + 3, '结束在最后一行末尾');
+});
+
+test('缩进 1~3 格的段落仍然是普通段落', () => {
+  for (const n of [1, 2, 3]) {
+    const text = ' '.repeat(n) + '正文\n';
+    const r = scan(text);
+    eq(r.blocks.length, 1, n + ' 格缩进只有一个块');
+    eq(r.blocks[0].type, 'paragraph', n + ' 格缩进是普通段落');
+    eq(r.blocks[0].plain, true, n + ' 格缩进是普通段落（plain=true）');
+    eq(r.blocks[0].indented, undefined, n + ' 格缩进不是代码块');
+  }
+});
+
+test('缩进代码块：段落中间出现的 4 格缩进仍然算段落', () => {
+  /* CommonMark：缩进代码块不能打断段落 */
+  const r = scan('文字\n    继续\n');
+  eq(r.blocks.length, 1, '只有一个段落');
+  eq(r.blocks[0].type, 'paragraph', '还是段落');
+  eq(r.blocks[0].plain, true, '还是普通段落');
+});
+
+test('缩进代码块：围栏代码块不受影响（回归）', () => {
+  const text = '```js\nconst a = **bold**;\n```\n';
+  const r = scan(text);
+  eq(r.blocks.length, 1, '只有一个块');
+  const b = r.blocks[0];
+  eq(b.type, 'code', '是代码块');
+  eq(b.indented, false, '是围栏代码块，不是缩进代码块');
+  eq(b.info, 'js', '语言还是 js');
+  eq(r.inlines.length, 0, '围栏里仍然不识别行内语法');
+});
+
+test('缩进代码块：列表里的嵌套列表项不算代码块', () => {
+  /* CommonMark：列表项正文缩进 2，缩进 4 的 "- " 是嵌套列表，不是代码 */
+  const r = scan('- 一级\n  - 二级\n    - 三级\n');
+  eq(r.blocks.length, 1, '三个列表项合成一个列表块');
+  const b = r.blocks[0];
+  eq(b.type, 'list', '是列表');
+  eq(b.items.length, 3, '三项');
+  eq(b.items[0].level, 1, '第一项是一级');
+  eq(b.items[1].level, 2, '第二项是二级');
+  eq(b.items[2].level, 3, '第三项是三级');
+  eq(b.items[1].indent, 2, '第二项缩进 2 格');
+  eq(b.items[2].indent, 4, '第三项缩进 4 格');
+  eq(b.level, 1, '列表块自身的层级是第一项的层级');
+});
+
+test('缩进代码块：列表正文里的缩进代码块缩进 6 格', () => {
+  const r = scan('- 一级\n\n      缩进六格\n');
+  eq(r.blocks.length, 2, '列表 + 列表里的代码块');
+  eq(r.blocks[1].type, 'code', '第二块是代码块');
+  eq(r.blocks[1].indented, true, '是缩进代码块');
+  eq(r.blocks[1].inList, true, '它在列表容器里');
+});
+
+test('缩进代码块：textLike 分辨「其实是正文」的缩进块', () => {
+  const cn = scan('    这是一段普通的中文正文。\n').blocks[0];
+  eq(cn.textLike, true, '中文正文看起来像正文');
+  const code = scan('    const a = 1;\n').blocks[0];
+  eq(code.textLike, false, '代码看起来像代码');
+});
+
+test('判断接口：scanLines 逐行给出「这是不是普通段落」', () => {
+  const text = '普通段落\n\n    缩进的正文\n\n- 列表项\n  - 嵌套项\n\n```\n围栏\n```\n';
+  const r = scanLines(text);
+  const byLine = {};
+  for (const l of r.lines) byLine[l.line] = l;
+
+  eq(byLine[1].type, 'paragraph', '第 1 行是段落');
+  eq(byLine[1].plain, true, '第 1 行是普通段落');
+  eq(byLine[1].indent, 0, '第 1 行没有缩进');
+
+  eq(byLine[3].type, 'code', '第 3 行是代码块');
+  eq(byLine[3].plain, false, '第 3 行不是普通段落');
+  eq(byLine[3].indentedCode, true, '第 3 行是缩进代码块');
+  eq(byLine[3].indent, 4, '第 3 行缩进 4 格');
+
+  eq(byLine[5].type, 'list', '第 5 行是列表项');
+  eq(byLine[5].plain, false, '列表项不是普通段落');
+  eq(byLine[5].listLevel, 1, '列表项是一级');
+  eq(byLine[6].listLevel, 2, '嵌套项是二级');
+  eq(byLine[6].item.marker.start, text.indexOf('- 嵌套项'), '嵌套项的 marker 位置');
+});
+
+test('判断接口：describeOffset 说出光标所在行是什么', () => {
+  const text = '普通段落\n\n    缩进的正文\n';
+  const info = describeOffset(text, text.indexOf('缩进'));
+  eq(info.type, 'code', '光标在缩进代码块里');
+  eq(info.plain, false, '不是普通段落');
+  eq(info.indent, 4, '缩进 4 格');
 });
 
 /* ------------------------------------------------------------ 跑一遍 */
