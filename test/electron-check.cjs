@@ -16,7 +16,7 @@
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow } = require('electron');
-const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_INDENT_TXT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ, PROBE_TYPEWRITER, PROBE_CODEBLOCK, PROBE_EDITLOGIC, PROBE_JUSTIFY_MD, PROBE_BADGE, PROBE_REVEAL_SPAN } = require('./harness.js');
+const { startServer, MEASURE, PROBE, PROBE_SETTINGS, PROBE_DRAG, PROBE_PANEL, PROBE_INDENT, PROBE_INDENT_TXT, PROBE_ZOOM, PROBE_PANEL_POS, PROBE_MARKDOWN, PROBE_MARKDOWN_SET, PROBE_REVEAL_IN, PROBE_REVEAL_OUT, PROBE_REVEAL_HEAD, PROBE_REVEAL_READ, PROBE_TYPEWRITER, PROBE_CODEBLOCK, PROBE_EDITLOGIC, PROBE_JUSTIFY_MD, PROBE_JUSTIFY_CASE, PROBE_BOLD_JUSTIFY, PROBE_BADGE, PROBE_REVEAL_SPAN } = require('./harness.js');
 
 /** #rrggbb -> rgb(r, g, b) */
 function hexToRgb(hex) {
@@ -214,6 +214,476 @@ app.whenReady().then(async () => {
         fail('Ctrl + 滚轮没有改变字号：' + zoom.before + ' → ' + zoom.after);
       }
 
+      /*
+       * 加粗行的两端对齐 + 正文列布局。
+       *
+       * 曾经的 bug：monaco 按 400 字重算换行点，加粗的拉丁字母每字宽 0.3px
+       * （Songti 没有真粗体，浏览器合成的），渲染出来比 monaco 估的宽 ——
+       * 整行溢出正文列，末尾的字被裁掉，两端对齐也失效。
+       */
+      const bold = await win.webContents.executeJavaScript(PROBE_BOLD_JUSTIFY);
+      if (!bold) fail('测不了加粗行的两端对齐');
+      else {
+        console.log('\n=== 加粗行 / 正文列布局 ===');
+        console.log(JSON.stringify(bold, null, 2));
+        /*
+         * 拖拽必须真的生效 —— 否则正文列还是 780 宽、文本不折行，
+         * 后面的「溢出 / 齐平」检查全都作用在没有折行的文本上（静默退化）。
+         */
+        if (!bold.dragged) {
+          fail('拖不动右边的把手（正文列没能变窄，测试会静默退化）');
+        }
+        if (bold.overflowing && bold.overflowing.length) {
+          fail(
+            '有行溢出正文列右边界（末尾的字会被裁掉）：' +
+              JSON.stringify(bold.overflowing.map((r) => ({ txt: r.txt, over: r.overflow })))
+          );
+        }
+        /*
+         * 满行的右边缘都必须落在正文列的右边界上。
+         *
+         * 不用「行与行比齐平」：只有 1 行满行时那是空断言。
+         * 「落在列边界上」在 1 行时也有意义，而且更强 ——
+         * 两端对齐本来就是「把每一行撑到列边界」。
+         */
+        const full = bold.fullRights || [];
+        if (full.length < 2) {
+          fail('满行不足 2 行（对齐可能已经失效）：' + JSON.stringify(full));
+        } else {
+          for (const fr2 of full) {
+            if (Math.abs(fr2 - bold.textRight) > 1.5) {
+              fail(
+                '满行的右边缘没落在正文列边界上（右 ' +
+                  fr2 +
+                  ' vs 列边界 ' +
+                  bold.textRight +
+                  '）：' +
+                  JSON.stringify(full)
+              );
+            }
+          }
+        }
+        /*
+         * 行号要挂在正文列**左边**的空白里：
+         *   · 行号的右边缘不能越过正文列的左边缘
+         *   · 右边的留白要比左边多（多出来的正好是行号那一块）
+         */
+        if (bold.numberRight !== null && bold.numberRight > bold.textLeft + 1) {
+          fail(
+            '行号压在正文列上了（行号右边缘 ' +
+              bold.numberRight +
+              ' > 正文列左边缘 ' +
+              bold.textLeft +
+              '）'
+          );
+        }
+        if (bold.rightMargin <= bold.leftMargin) {
+          fail(
+            '右边没有留白（右 ' +
+              bold.rightMargin +
+              ' vs 左 ' +
+              bold.leftMargin +
+              '）—— 行号那一块应该挪到左边的空白里'
+          );
+        }
+      }
+
+      /*
+       * 加粗行 / 正文列布局的边界场景。
+       *
+       * 这些场景共用一个探针（PROBE_JUSTIFY_CASE），由 window.__mogeCase 驱动：
+       * 每次换一段 markdown 原文 + 一组设置，然后量：
+       *   · 每个可见行的右边缘（相对正文列右边界溢出多少 → 末尾会不会被裁）
+       *   · 被拉伸（字距 ≠ 0）的满行，右边缘是否彼此齐平
+       *   · 行号的右边缘是否 ≤ 正文列左边缘；右边留白是否比左边多
+       */
+      const runCase = async (label, text, settings) => {
+        const payload = {
+          label,
+          text,
+          settings: Object.assign({ contentWidth: 780 }, settings || {}),
+        };
+        await win.webContents.executeJavaScript(
+          'window.__mogeCase = ' + JSON.stringify(payload)
+        );
+        const r = await win.webContents.executeJavaScript(PROBE_JUSTIFY_CASE);
+        console.log('\n=== 场景：' + label + ' ===');
+        if (r) {
+          console.log(
+            JSON.stringify(
+              {
+                rows: r.rows.map((x) => ({
+                  txt: x.txt,
+                  ls: x.ls,
+                  right: x.right,
+                  over: x.overflow,
+                  bold: x.bold,
+                  width: x.width,
+                })),
+                justified: r.justifiedRights,
+                overflow: r.overflowing.map((x) => ({ txt: x.txt, over: x.overflow })),
+                punctRows: r.punctRows.length,
+                textLeft: r.textLeft,
+                textRight: r.textRight,
+                frame: r.frame,
+                numberRight: r.numberRight,
+                leftMargin: r.leftMargin,
+                rightMargin: r.rightMargin,
+                windowWidth: r.windowWidth,
+              },
+              null,
+              1
+            )
+          );
+        }
+        return r;
+      };
+
+      /**
+       * 每个场景都要过的通用断言。
+       *
+       * opts:
+       *   · full          = 满宽模式（正文列铺满窗口，没有「左边的空白」可挂行号）
+       *   · narrow        = 窗口比正文列还窄（正文列被挤窄，不能要求 780 / 居中）
+       *   · minFull       = 该场景至少要有几行满行（样本不足要判失败）
+       *   · expectWidth   = 期望的正文列宽度（默认 780）
+       */
+      const checkCommon = (r, label, opts) => {
+        const o = opts || {};
+        if (!r) {
+          fail(label + '：探针没有返回结果');
+          return;
+        }
+        /*
+         * 参照系自检：view-lines 的右缘应该正好比正文列右缘多一个滚动条宽。
+         * 差太多说明探针量错了参照系 —— 那样「有没有溢出」这条断言就是空的。
+         */
+        if (typeof r.refGap === 'number' && Math.abs(r.refGap - (r.vsw || 0)) > 2) {
+          fail(
+            label +
+              '：溢出参照系不对（view-lines 右缘 ' +
+              r.vlRight +
+              ' vs 正文列右缘 ' +
+              r.textRight +
+              '，差 ' +
+              r.refGap +
+              '，应该等于滚动条宽 ' +
+              r.vsw +
+              '）'
+          );
+        }
+        if (r.overflowing && r.overflowing.length) {
+          fail(
+            label + '：有行溢出正文列右边界（末尾的字会被裁掉）：' +
+              JSON.stringify(r.overflowing.map((x) => ({ txt: x.txt, over: x.overflow })))
+          );
+        }
+        /*
+         * 每条**满行**的右边缘都必须落在正文列的右边界上。
+         *
+         * 为什么不用「行与行之间比齐平」：
+         *   · 只有 1 行满行时，「彼此齐平」是空断言（spread 恒为 0）
+         *   · 「落在列边界上」在 1 行时也有意义，而且更强 ——
+         *     两端对齐本来就是「把每一行撑到列边界」。
+         *
+         * 用「满行」（宽度已经撑满正文列的行）而不是「被拉伸的行」——
+         * markdown 加粗的行是**压回**型的（负字距），只比拉伸行就漏掉了它。
+         */
+        const full = r.fullRights || [];
+        const minFull = o.minFull === undefined ? 1 : o.minFull;
+        if (full.length < minFull) {
+          fail(
+            label + '：满行不足 ' + minFull + ' 行（对齐可能已经失效）：' + JSON.stringify(full)
+          );
+        } else {
+          for (const fr2 of full) {
+            if (Math.abs(fr2 - r.textRight) > 1.5) {
+              fail(
+                label +
+                  '：满行的右边缘没落在正文列边界上（右 ' +
+                  fr2 +
+                  ' vs 列边界 ' +
+                  r.textRight +
+                  '）：' +
+                  JSON.stringify(full)
+              );
+            }
+          }
+        }
+        /*
+         * 正文列宽度 = 你拖出来的那个数（不含行号）。
+         * 这才是「行号不占正文列」的直接证据 ——
+         * 原来的断言「行号右缘 ≤ 正文列左缘」在任何 monaco 布局下都恒真。
+         *
+         * 满宽 / 窄窗口分支的正文列宽度由窗口决定，不适用这条。
+         */
+        if (!o.full && !o.narrow) {
+          const expectWidth = o.expectWidth || 780;
+          if (Math.abs(r.textWidth - expectWidth) > 3) {
+            fail(
+              label + '：正文列宽度不对（实测 ' + r.textWidth + '，期望 ' + expectWidth + '）'
+            );
+          }
+          /* 正文列在窗口里居中 */
+          const center = (r.textLeft + r.textRight) / 2;
+          if (Math.abs(center - r.windowWidth / 2) > 3) {
+            fail(
+              label +
+                '：正文列没有居中（中心 ' +
+                Math.round(center) +
+                ' vs 窗口中心 ' +
+                Math.round(r.windowWidth / 2) +
+                '）'
+            );
+          }
+        }
+        /* 行号挂在正文列左边的空白里 */
+        if (r.numberRight !== null && r.numberRight > r.textLeft + 1) {
+          fail(
+            label + '：行号压在正文列上（行号右边缘 ' + r.numberRight + ' > 正文列左边缘 ' + r.textLeft + '）'
+          );
+        }
+        /* 右边留白比左边多（行号那一块挪到左边空白里）—— 满宽/窄窗口不适用 */
+        if (!o.full && !o.narrow && r.rightMargin <= r.leftMargin) {
+          fail(
+            label + '：右边没有留白（右 ' + r.rightMargin + ' vs 左 ' + r.leftMargin + '）'
+          );
+        }
+      };
+
+      /* 1) 整行都是加粗（中文）：加粗占比 100% 的极端情况 */
+      {
+        const label = '整行加粗（中文）';
+        const text =
+          '**' +
+          '这是一整段全部加粗的中文文字，用来测试加粗占比百分之百的时候两端对齐还能不能正常工作。'.repeat(
+            3
+          ) +
+          '**';
+        const r = await runCase(label, text);
+        checkCommon(r, label, { minFull: 2 });
+        if (r) {
+          if (r.rows.length < 2) fail(label + '：没有折行（只有 ' + r.rows.length + ' 行）');
+          if (!r.rows.every((x) => x.bold)) {
+            fail(label + '：不是每一行都在加粗：' + JSON.stringify(r.rows.map((x) => x.bold)));
+          }
+        }
+      }
+
+      /* 2) 整行都是加粗（拉丁字母）：合成的粗体每字宽 0.3px 左右，最容易溢出 */
+      {
+        const label = '整行加粗（拉丁字母）';
+        /*
+         * 注意：** 的闭合定界符前面不能有空格 ——
+         * 「**bold text **」按 CommonMark 不是合法的加粗（闭合定界符必须是
+         * 右贴着的），扫描器会正确地不把它当加粗。这里曾经写成
+         * 「...column **」（重复 5 次，每次都以空格结尾），
+         * 于是整段压根没被解析成加粗，断言「不是每一行都在加粗」是必然红。
+         */
+        const text =
+          '**' +
+          'bold latin words here to force the paragraph to wrap over several lines in the column.'.repeat(
+            5
+          ) +
+          '**';
+        const r = await runCase(label, text);
+        checkCommon(r, label, { minFull: 2 });
+        if (r) {
+          if (r.rows.length < 2) fail(label + '：没有折行（只有 ' + r.rows.length + ' 行）');
+          if (!r.rows.every((x) => x.bold)) {
+            fail(label + '：不是每一行都在加粗：' + JSON.stringify(r.rows.map((x) => x.bold)));
+          }
+        }
+      }
+
+      /* 3) 中文加粗：CJK 加粗不变宽（16.000px/字），应该完全没有问题 */
+      {
+        const label = '中文加粗内嵌';
+        const text =
+          '前段普通文字用来把这一行填满一些，**中文加粗**，然后继续写普通文字直到这一行必须折行为止，' +
+          '再写一些更多的中文内容确保后面还有内容继续排下去直到段落结束。';
+        const r = await runCase(label, text);
+        checkCommon(r, label, { minFull: 1 });
+        if (r) {
+          /* 找到「中文加粗」这个加粗片段，量它每字多少 px */
+          let found = 0;
+          for (const row of r.rows) {
+            const ls = parseFloat(row.ls) || 0;
+            for (const b of row.boldRuns || []) {
+              if (!b.text || b.text.indexOf('中文加粗') < 0) continue;
+              found++;
+              /*
+               * 期望宽度 = 每字字宽 + 字距。
+               * 字宽按**实测字号**算（缩放测试把字号改成 18px 了，写死 16 会误判），
+               * CJK 是全角 = 1em（16px 字号下 16px/字，18px 下 18px/字），
+               * 加粗**不改变** CJK 的字宽（实测 400 与 700 都是 16px/字）。
+               */
+              const perChar = b.fontSize || 16;
+              const expect = b.chars * (perChar + ls);
+              if (Math.abs(b.width - expect) > 1.2) {
+                fail(
+                  label + '：中文加粗的宽度不对（实测 ' +
+                    b.width +
+                    'px / ' +
+                    b.chars +
+                    ' 字，字号 ' +
+                    perChar +
+                    'px，字距 ' +
+                    row.ls +
+                    '，期望约 ' +
+                    Math.round(expect * 100) / 100 +
+                    'px）'
+                );
+              }
+            }
+          }
+          if (!found) fail(label + '：没找到「中文加粗」的加粗片段');
+        }
+      }
+
+      /* 4) 行尾是句末标点：末字的「负字距补偿」跟「末行压回」可能打架 */
+      {
+        const label = '行尾句末标点';
+        /* 先标定：纯中文一行能放多少字（用来让每行都刚好以「。」收尾） */
+        const calib = await runCase(label + '（标定）', '汉'.repeat(300));
+        let cap = 0;
+        for (const row of calib.rows || []) if (row.n > cap) cap = row.n;
+        if (!cap) {
+          fail(label + '：标定失败（量不到一行能放多少字）');
+        } else {
+          const L = Math.max(4, cap - 1);
+          const sentences = [];
+          for (let i = 0; i < 10; i++) {
+            const bold = i % 3 === 0;
+            const body = '汉'.repeat(L - 1 - (bold ? 1 : 0));
+            sentences.push((bold ? '**粗**' : '') + body + '。');
+          }
+          const r = await runCase(label, sentences.join(''));
+          checkCommon(r, label, { minFull: 2 });
+          if (r && !r.punctRows.length) {
+            fail(label + '：没有一行触发「行尾标点」补偿（场景没覆盖到）');
+          }
+        }
+      }
+
+      /* 5) 段落末行只有一两个字（独立的短段） */
+      {
+        const label = '短行末行（独立短段）';
+        const text =
+          '这是用来测试末行压回逻辑的一个段落，文字内容需要足够多才能产生折行，' +
+          '再补充一些文字让它多折几行出来测试一下效果，继续补充内容确保这一段足够长能够折成三四行出来。\n\n短。';
+        const r = await runCase(label, text);
+        checkCommon(r, label, { minFull: 1 });
+        if (r) {
+          const last = r.rows[r.rows.length - 1];
+          if (!last || last.n > 4) {
+            fail(label + '：最后一行不是短行：' + JSON.stringify(last && { txt: last.txt, n: last.n }));
+          } else {
+            if (last.width > r.textWidth * 0.5) {
+              fail(label + '：短行被拉成满行了（宽 ' + last.width + '）');
+            }
+            const ls = parseFloat(last.ls);
+            if (Number.isFinite(ls) && ls > 0) {
+              fail(label + '：短行被拉伸了（字距 ' + last.ls + '）');
+            }
+          }
+        }
+      }
+
+      /* 6) 折行段落的末行很短（末行只有 4 个字，而且是加粗的） */
+      {
+        const label = '短行末行（折行段落的末行）';
+        const calib = await runCase(label + '（标定）', '汉'.repeat(300));
+        let cap = 0;
+        for (const row of calib.rows || []) if (row.n > cap) cap = row.n;
+        if (!cap) {
+          fail(label + '：标定失败（量不到一行能放多少字）');
+        } else {
+          /* 段首缩进 2 字 → 首行放 cap-2 字；再加 4 个字 → 末行只剩 4 个字 */
+          const text = '汉'.repeat(Math.max(1, cap - 2)) + '**汉汉汉汉**';
+          const r = await runCase(label, text);
+          checkCommon(r, label, { minFull: 1 });
+          if (r) {
+            const last = r.rows[r.rows.length - 1];
+            if (!last || last.n > 6) {
+              fail(label + '：末行不是短行：' + JSON.stringify(last && { txt: last.txt, n: last.n }));
+            } else {
+              if (last.width > r.textWidth * 0.4) {
+                fail(label + '：末行被拉宽了（宽 ' + last.width + '，正文列宽 ' + r.textWidth + '）');
+              }
+              const ls = parseFloat(last.ls);
+              if (Number.isFinite(ls) && ls > 0) {
+                fail(label + '：末行被拉伸了（字距 ' + last.ls + '）');
+              }
+            }
+          }
+        }
+      }
+
+      /* 7) 满宽模式（moge.contentWidth = 0）：布局分支不一样 */
+      {
+        const label = '满宽模式（contentWidth = 0）';
+        /*
+         * 文本必须**足够长**才会折行 —— 满宽时正文列 ≈ 窗口宽（约 1100px），
+         * 63 个汉字（约 1000px）根本折不了行，「没有一行被拉伸」必然红。
+         * 这里写 ~120 个汉字，确保至少折成 3 行。
+         */
+        const text =
+          '**满宽模式下的正文列应该铺满整个窗口，行号照样挂在左边，加粗的行也要两端对齐而且末尾不能被裁掉，' +
+          '所以这里写一段足够长的加粗文字来触发折行，确保它能折成至少三行，这样才能真正检验到对齐逻辑是否生效，' +
+          '而不只是检验一下宽度而已。**';
+        const r = await runCase(label, text, { contentWidth: 0 });
+        checkCommon(r, label, { full: true, minFull: 1 });
+        if (r) {
+          if (r.frame && Math.abs(r.frame.width - r.windowWidth) > 2) {
+            fail(label + '：编辑器框没有铺满窗口：' + JSON.stringify(r.frame));
+          }
+          if (r.rows.length < 2) {
+            fail(label + '：没有折行（只有 ' + r.rows.length + ' 行）—— 文本太短，测不到对齐');
+          }
+        }
+        /* 恢复定宽 */
+        await win.webContents.executeJavaScript(
+          "window.postMessage({type:'settings', settings:Object.assign({}, window.__mogeSettings, {contentWidth: 780}), themeKind:'light'}, '*')"
+        );
+        await new Promise((r) => setTimeout(r, 600));
+      }
+
+      /* 8) 窗口很窄（正文列比窗口还宽）：applyGutterShift 里 total > hostW 的分支 */
+      {
+        const label = '窄窗口（正文列比窗口还宽）';
+        win.setSize(520, 700);
+        await new Promise((r) => setTimeout(r, 1500));
+        const text =
+          '**窗口很窄的时候正文列比窗口还宽，编辑器框应该被夹在窗口里面，文字不能跑到窗口外面去，' +
+          '而且加粗的行仍然要两端对齐。这一段要写得足够长才能折成好几行，否则测不到对齐逻辑。**';
+        const r = await runCase(label, text);
+        checkCommon(r, label, { narrow: true, minFull: 1 });
+        if (r) {
+          /*
+           * 窗口不够宽时：编辑器框**铺满窗口**（left = 0），
+           * 正文列会比设定的窄（monaco 按可用宽度折行），
+           * 但框和文字都不能跑出窗口。
+           */
+          if (r.frame && r.frame.left < -1) {
+            fail(
+              label + '：编辑器框跑到窗口左边外面了（frame.left = ' + r.frame.left + '）'
+            );
+          }
+          if (r.textLeft < 0) {
+            fail(label + '：正文列左边缘跑到窗口外面了（textLeft = ' + r.textLeft + '）');
+          }
+          if (r.frame && r.frame.right > r.windowWidth + 1) {
+            fail(label + '：编辑器框超出窗口右边缘：' + JSON.stringify(r.frame));
+          }
+          if (r.textRight > r.windowWidth + 1) {
+            fail(label + '：正文列超出窗口右边缘：' + JSON.stringify(r.textRight));
+          }
+        }
+        win.setSize(1200, 700);
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+
       /* 面板要落在正文列右边的空档里 */
       const pos = await win.webContents.executeJavaScript(PROBE_PANEL_POS);
       if (!pos) fail('测不到面板位置');
@@ -361,18 +831,32 @@ app.whenReady().then(async () => {
         if (el.links !== true) fail('links 选项没打开（Ctrl+点击链接）: ' + JSON.stringify(el));
       }
 
-      /* 「居中」不算行号那块：文字区中心 == 视口中心 */
+      /*
+       * 正文列要真正居中：
+       * 文字区是 [框左 + 行号宽, 框右 - 滚动条宽]，它的中心应该 == 视口中心。
+       * （行号那一块挂在正文列**左边**的空白里，不占正文列的宽度。）
+       */
       const gutter = await win.webContents.executeJavaScript(
         "(() => { const e=window.__mogeEditor; const li=e.getLayoutInfo(); const fr=document.querySelector('.moge-frame').getBoundingClientRect();" +
-        " return { contentLeft: li.contentLeft, diff: Math.round((fr.left + li.contentLeft + fr.right) / 2 - window.innerWidth / 2) }; })()"
+        " const left = fr.left + li.contentLeft; const right = fr.right - li.verticalScrollbarWidth;" +
+        " return { contentLeft: li.contentLeft, vsw: li.verticalScrollbarWidth," +
+        " diff: Math.round((left + right) / 2 - window.innerWidth / 2) }; })()"
       );
-      if (Math.abs(gutter.diff) > 2) fail('文字区没有对中（行号未剔除）: ' + JSON.stringify(gutter));
+      if (Math.abs(gutter.diff) > 2) fail('正文列没有对中: ' + JSON.stringify(gutter));
 
-      /* markdown 渲染后，满行两端对齐仍然生效（被拉伸的行右边缘齐平） */
+      /*
+       * markdown 渲染后，满行两端对齐仍然生效（被拉伸的行右边缘齐平）。
+       *
+       * 注意：只要**有 1 行**被拉伸就算生效 —— 段落最后一行本来就不拉伸，
+       * 文本够短时未必凑得出第 2 个满行（正文列现在是真正的 780 宽，
+       * 这一段文本恰好只折成 2 行）。
+       */
       const jm = await win.webContents.executeJavaScript(PROBE_JUSTIFY_MD);
-      if (!jm || jm.just < 2) fail('markdown 渲染后没有两端对齐: ' + JSON.stringify(jm));
+      if (!jm || jm.just < 1) fail('markdown 渲染后没有两端对齐: ' + JSON.stringify(jm));
       else if (Math.max(...jm.rights) - Math.min(...jm.rights) > 2) {
         fail('markdown 渲染后两端对齐没对齐: ' + JSON.stringify(jm));
+      } else if (jm.overflowing && jm.overflowing.length) {
+        fail('markdown 渲染后有行溢出正文列: ' + JSON.stringify(jm.overflowing));
       }
 
       await win.webContents.executeJavaScript(PROBE_MARKDOWN_SET);

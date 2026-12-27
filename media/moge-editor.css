@@ -14,14 +14,20 @@ body {
   inset: 0;
 }
 
-/* 居中正文列：定宽居中，左右边缘可拖拽 */
+/*
+ * 居中正文列。
+ *
+ * 宽度与位置由 JS（applyGutterShift）算：
+ *   · 编辑器框比正文列宽出「行号 + 滚动条」，
+ *     行号因此挂在正文列**左边**的空白里，而不是吃在正文列里面；
+ *   · 正文列在窗口里居中，右边留出空白。
+ * 这里只给个兜底值（JS 起来后会覆盖）。
+ */
 .moge-frame {
   position: absolute;
   top: 0;
   bottom: 0;
-  /* 「居中」不算行号那一块：相当于右边补一个行号宽的空白 → 文字区才真正居中（往左挪半个行号宽） */
-  left: calc(50% - var(--moge-gutter-shift, 0px));
-  transform: translateX(-50%);
+  left: 0;
   width: 780px;
   max-width: 100%;
 }

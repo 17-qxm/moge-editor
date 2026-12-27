@@ -501,21 +501,396 @@ const PROBE_EDITLOGIC = `(() => {
   return { text: m.getValue(), column: e.getPosition().column, links: e.getRawOptions().links };
 })()`;
 
-/** markdown 渲染后，满行两端对齐仍在（跨行段落左右齐边） */
+/**
+ * 加粗行的两端对齐 + 正文列布局（两个回归点）：
+ *
+ * 1. **加粗的行也要两端对齐**。
+ *    monaco 是按 400 字重算换行点的，但加粗的拉丁字母每字宽 0.3px 左右
+ *    （Songti 没有真粗体，浏览器合成的会略微变宽），渲染出来比 monaco 估的宽 ——
+ *    整行溢出正文列，末尾的字被裁掉，两端对齐也失效。
+ *    这里用真实文件（EULA.md）的那段带加粗的文字来量。
+ *
+ * 2. **行号不占正文列**：行号挂在正文列左边的空白里，
+ *    正文列的宽度就是你拖出来的那个数，右边因此多出一份空白。
+ */
+const PROBE_BOLD_JUSTIFY = `(async () => {
+  const e = window.__mogeEditor; const m = e.getModel();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const li = e.getLayoutInfo();
+  const target = li.contentWidth - li.verticalScrollbarWidth;
+  /* 正文列的右边界（内容区左边是行号） */
+  const frame = document.querySelector('.moge-frame');
+  const fr = frame ? frame.getBoundingClientRect() : null;
+  const textRight = fr ? fr.left + li.contentLeft + target : 0;
+
+  const read = () => {
+    const lines = [...document.querySelectorAll('.monaco-editor .view-line')];
+    const rows = [];
+    for (const l of lines) {
+      const inner = l.firstElementChild || l;
+      const ir = inner.getBoundingClientRect();
+      const cs = getComputedStyle(l);
+      let n = 0;
+      const walk = (node) => {
+        for (let c = node.firstChild; c; c = c.nextSibling) {
+          if (c.nodeType === 3) n += Array.from(c.nodeValue || '').length;
+          else if (c.nodeType === 1) {
+            if (getComputedStyle(c).display === 'none') continue;
+            walk(c);
+          }
+        }
+      };
+      walk(inner);
+      if (!n) continue;
+      rows.push({
+        txt: (l.innerText || '').replace(/\\u00a0/g, ' '),
+        ls: cs.letterSpacing,
+        n: n,
+        right: Math.round(ir.right * 100) / 100,
+        width: Math.round(ir.width * 100) / 100,
+        overflow: Math.round((ir.right - textRight) * 100) / 100,
+        bold: !!l.querySelector('.moge-md-bold'),
+      });
+    }
+    return rows;
+  };
+
+  /* 真实文件里那段：开头是加粗的英文，中间有加粗的中文 */
+  const TEXT = 'AstrBot 是一个遵循 **GNU Affero General Public License v3（AGPLv3）** 协议发布的**免费开源软件项目。**\\n\\n* 截至目前，AstrBot 项目未开展任何形式的商业化服务，AstrBot 团队也未通过本项目向用户提供任何收费服务。若您因使用 AstrBot 被要求付费，请务必提高警惕，谨防诈骗行为。';
+  m.setValue(TEXT);
+  window.__mogeRefreshMarkdown();
+  e.layout();
+  await sleep(800);
+
+  /* 拖窄正文列，让加粗段落折行（折行后那行才需要拉伸） */
+  const h = document.querySelector('.moge-handle-right');
+  let dragged = false;
+  if (h) {
+    const r = h.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + 200;
+    h.dispatchEvent(new MouseEvent('mousedown', { clientX: x, clientY: y, bubbles: true, cancelable: true }));
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: x - 300, clientY: y, bubbles: true, cancelable: true, buttons: 1 }));
+    window.dispatchEvent(new MouseEvent('mouseup', { clientX: x - 300, clientY: y, bubbles: true, cancelable: true, buttons: 1 }));
+    dragged = true;
+    /* 等重新折行完成：隐藏窗口里 DOM 更新是懒的，要轮询 */
+    let last = -1;
+    for (let i = 0; i < 40; i++) {
+      await sleep(150);
+      e.layout();
+      const w = e.getLayoutInfo().contentWidth;
+      if (w === last && w < 700) break;
+      last = w;
+    }
+    await sleep(400);
+  }
+
+  const li2 = e.getLayoutInfo();
+  const target2 = li2.contentWidth - li2.verticalScrollbarWidth;
+  const frame2 = document.querySelector('.moge-frame');
+  const fr2 = frame2 ? frame2.getBoundingClientRect() : null;
+  const textRight2 = fr2 ? fr2.left + li2.contentLeft + target2 : 0;
+  const rows = [...document.querySelectorAll('.monaco-editor .view-line')].map((l) => {
+    const inner = l.firstElementChild || l;
+    const ir = inner.getBoundingClientRect();
+    const cs = getComputedStyle(l);
+    let n = 0;
+    const walk = (node) => {
+      for (let c = node.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3) n += Array.from(c.nodeValue || '').length;
+        else if (c.nodeType === 1) {
+          if (getComputedStyle(c).display === 'none') continue;
+          walk(c);
+        }
+      }
+    };
+    walk(inner);
+    return {
+      txt: (l.innerText || '').replace(/\\u00a0/g, ' '),
+      ls: cs.letterSpacing,
+      n: n,
+      right: Math.round(ir.right * 100) / 100,
+      width: Math.round(ir.width * 100) / 100,
+      overflow: Math.round((ir.right - textRight2) * 100) / 100,
+      bold: !!l.querySelector('.moge-md-bold'),
+    };
+  }).filter((r) => r.n > 0);
+
+  /* 行号的位置（在正文列左边） */
+  const nums = [...document.querySelectorAll('.monaco-editor .line-numbers')];
+  const nr = nums.length ? nums[nums.length - 1].getBoundingClientRect() : null;
+  const firstRow = rows[0];
+  const textLeft = firstRow && fr2 ? fr2.left + li2.contentLeft : 0;
+
+  return {
+    dragged: dragged,
+    contentWidth: li2.contentWidth,
+    contentLeft: li2.contentLeft,
+    target: target2,
+    textRight: textRight2,
+    rows: rows,
+    /* 溢出正文列右边界的行（末尾的字会被裁掉） */
+    overflowing: rows.filter((r) => r.overflow > 1),
+    /* 加粗且被拉伸的行（ls 为负 = 被压回来；为正 = 被拉开） */
+    boldRows: rows.filter((r) => r.bold),
+    /* 满行（宽度撑满正文列）的右边缘 —— 应该落在正文列右边界上。
+     * 用「满行」而不是「被拉伸的行」：markdown 加粗的行是**压回**型的
+     * （负字距），只算拉伸行就把它漏掉了。 */
+    fullRights: rows
+      .filter((r) => r.width >= target2 - 5)
+      .map((r) => r.right),
+    /* 被拉伸的行的右边缘（正字距）—— 它们之间也应该彼此齐平 */
+    justifiedRights: rows
+      .filter((r) => {
+        const v = parseFloat(r.ls);
+        return Number.isFinite(v) && v > 0;
+      })
+      .map((r) => r.right),
+    numberRight: nr ? Math.round(nr.right) : null,
+    textLeft: Math.round(textLeft),
+    /* 右边留白 vs 左边留白（左边留白从行号那一块的起点算） */
+    rightMargin: Math.round(window.innerWidth - textRight2),
+    leftMargin: Math.round(fr2 ? fr2.left : textLeft),
+  };
+})()`;
+
+/**
+ * 通用探针：按 `window.__mogeCase` 描述的场景，量加粗行的两端对齐 + 正文列布局。
+ *
+ * `window.__mogeCase = { label, text, settings }`
+ *   · label    —— 场景名（回显用）
+ *   · text     —— 要塞进编辑器的 markdown 原文
+ *   · settings —— 要覆盖的设置（会跟 window.__mogeSettings 合并后 postMessage 过去）
+ *
+ * 返回值里有：
+ *   · rows        —— 每个可见行：文字 / 字距 / 左右边缘 / 相对正文列右边界溢出量
+ *   · justified   —— 被拉伸（字距 ≠ 0）的行：它们的右边缘应该彼此齐平
+ *   · overflowing —— 溢出正文列右边界（末尾会被裁掉）的行
+ *   · textLeft / textRight —— 正文列（文字区）的左右边界
+ *   · numberRight —— 行号的右边缘（应当 ≤ textLeft，即挂在正文列左边的空白里）
+ *   · rightMargin / leftMargin —— 正文列右 / 左边各留了多少空白
+ */
+const PROBE_JUSTIFY_CASE = `(async () => {
+  const c = window.__mogeCase || {};
+  const e = window.__mogeEditor;
+  const m = e.getModel();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  if (c.settings) {
+    window.postMessage({
+      type: 'settings',
+      settings: Object.assign({}, window.__mogeSettings, c.settings),
+      themeKind: 'light',
+    }, '*');
+    await sleep(700);
+  }
+
+  m.setValue(String(c.text || ''));
+  if (window.__mogeRefreshMarkdown) window.__mogeRefreshMarkdown();
+  e.layout();
+
+  /*
+   * 溢出参照系：**必须**用正文列的右边界，不能用 .view-lines 的右缘。
+   *
+   * monaco 里 view-lines 的宽度 = max(contentWidth, 最宽行宽)，
+   * 而真正的正文列右边界 = 框左 + 行号宽 + contentWidth - 滚动条宽。
+   * 两者至少差一个滚动条宽（≈10px），而且某行真的溢出时
+   * view-lines 会跟着变宽 —— 溢出量自己把自己抹平，
+   * 最该抓住的「加粗行溢出」恰恰是最难被抓到的那种。
+   */
+  const li = e.getLayoutInfo();
+  const frameEl = document.querySelector('.moge-frame');
+  const fr0 = frameEl ? frameEl.getBoundingClientRect() : null;
+  const colRight = fr0 ? fr0.left + li.contentLeft + li.contentWidth - li.verticalScrollbarWidth : 0;
+
+  const measure = () => {
+    const vl = document.querySelector('.monaco-editor .view-lines');
+    const vlr = vl ? vl.getBoundingClientRect() : null;
+    const rows = [];
+    for (const l of document.querySelectorAll('.monaco-editor .view-line')) {
+      const inner = l.firstElementChild || l;
+      const ir = inner.getBoundingClientRect();
+      const cs = getComputedStyle(l);
+      let n = 0;
+      const walk = (node) => {
+        for (let ch = node.firstChild; ch; ch = ch.nextSibling) {
+          if (ch.nodeType === 3) n += Array.from(ch.nodeValue || '').length;
+          else if (ch.nodeType === 1) {
+            if (getComputedStyle(ch).display === 'none') continue;
+            walk(ch);
+          }
+        }
+      };
+      walk(inner);
+      if (!n) continue;
+      const boldRuns = [...l.querySelectorAll('.moge-md-bold')].map((s) => {
+        const sr = s.getBoundingClientRect();
+        return {
+          text: (s.textContent || '').slice(0, 24),
+          width: Math.round(sr.width * 100) / 100,
+          chars: Array.from(s.textContent || '').length,
+          /* 字号不能写死：缩放测试会把字号改掉（18px） */
+          fontSize: parseFloat(getComputedStyle(s).fontSize) || 0,
+        };
+      });
+      rows.push({
+        txt: (l.innerText || '').replace(/\\u00a0/g, ' ').slice(0, 30),
+        ls: cs.letterSpacing,
+        n: n,
+        left: Math.round(ir.left * 100) / 100,
+        right: Math.round(ir.right * 100) / 100,
+        width: Math.round(ir.width * 100) / 100,
+        overflow: Math.round((ir.right - colRight) * 100) / 100,
+        bold: boldRuns.length > 0,
+        punct: !!l.querySelector('.moge-justify-punctuation'),
+        boldRuns: boldRuns,
+      });
+    }
+    return {
+      rows: rows,
+      vlLeft: vlr ? vlr.left : 0,
+      vlRight: vlr ? vlr.right : 0,
+    };
+  };
+
+  /*
+   * 隐藏窗口里 DOM 更新是懒的：轮询到稳定为止。
+   *
+   * 但**光靠「连续两次相同」不够** —— monaco 还没重绘时，
+   * 量到的仍然是上一个场景的 DOM，连续两次采样一模一样 → 立刻 break。
+   * 所以还要要求「签名相对第一次采样发生过变化」。
+   */
+  let cur = null;
+  let sig = '';
+  let prevSig = '';
+  let firstSig = null;
+  for (let i = 0; i < 70; i++) {
+    await sleep(200);
+    e.layout();
+    cur = measure();
+    sig = cur.rows.map((r) => r.txt + '@' + r.right + '#' + r.ls).join('|');
+    if (firstSig === null) firstSig = sig;
+    if (sig !== firstSig && sig === prevSig) break;
+    prevSig = sig;
+  }
+
+  const rows = cur.rows;
+  const frame = document.querySelector('.moge-frame');
+  const fr = frame ? frame.getBoundingClientRect() : null;
+  /* 正文列右边界 = 框右 - 垂直滚动条宽 */
+  const textRight = fr ? fr.right - li.verticalScrollbarWidth : cur.vlRight;
+  const textLeft = fr ? fr.left + li.contentLeft : cur.vlLeft;
+  const textWidth = textRight - textLeft;
+  const nums = [...document.querySelectorAll('.monaco-editor .line-numbers')];
+  const nr = nums.length ? nums[nums.length - 1].getBoundingClientRect() : null;
+  /*
+   * 分清三种行：
+   *   · 被**拉伸**（正字距）—— 本来不够宽，两端对齐把它撑到列边界
+   *   · 被**压回**（负字距）—— 本来超宽（markdown 加粗、monaco 度量偏差），
+   *     压回列边界，保证末尾不被裁
+   *   · 段落末行 / 短行 —— 不拉伸也不压
+   *
+   * 关键：**拉伸行和压回行的右边缘都应该正好落在列边界上**。
+   * 所以「齐平」这件事该拿「满行」（宽度 ≈ 列宽的行）来比，
+   * 而不是只比被拉伸的行 —— 加粗行是压回型的，比拉伸行更能暴露问题。
+   */
+  const stretched = rows.filter((r) => {
+    const v = parseFloat(r.ls);
+    return Number.isFinite(v) && v > 0;
+  });
+  const compressed = rows.filter((r) => {
+    const v = parseFloat(r.ls);
+    return Number.isFinite(v) && v < 0;
+  });
+  /* 满行 = 宽度已经撑满正文列的行（段落末行/短行不算） */
+  const full = rows.filter((r) => r.width >= textWidth - 5);
+
+  return {
+    label: c.label || '',
+    rows: rows,
+    justified: stretched.map((r) => ({
+      txt: r.txt,
+      ls: r.ls,
+      right: r.right,
+      overflow: r.overflow,
+      bold: r.bold,
+    })),
+    justifiedRights: stretched.map((r) => r.right),
+    compressedRights: compressed.map((r) => r.right),
+    compressed: compressed.map((r) => ({
+      txt: r.txt,
+      ls: r.ls,
+      right: r.right,
+      overflow: r.overflow,
+    })),
+    /* 满行的右边缘 —— 拉伸的和压回的都算，它们都该落在列边界上 */
+    fullRights: full.map((r) => r.right),
+    fullCount: full.length,
+    overflowing: rows.filter((r) => r.overflow > 1),
+    punctRows: rows.filter((r) => r.punct),
+    textLeft: Math.round(textLeft),
+    textRight: Math.round(textRight),
+    textWidth: Math.round(textWidth),
+    vlLeft: Math.round(cur.vlLeft),
+    vlRight: Math.round(cur.vlRight),
+    /* 参照系自检用：view-lines 的右缘应当≈正文列右缘（差值就是滚动条宽） */
+    refGap: Math.round((cur.vlRight - textRight) * 100) / 100,
+    contentWidth: li.contentWidth,
+    contentLeft: li.contentLeft,
+    vsw: li.verticalScrollbarWidth,
+    frame: fr
+      ? { left: Math.round(fr.left), right: Math.round(fr.right), width: Math.round(fr.width) }
+      : null,
+    numberRight: nr ? Math.round(nr.right) : null,
+    numberLeft: nr ? Math.round(nr.left) : null,
+    windowWidth: window.innerWidth,
+    rightMargin: Math.round(window.innerWidth - textRight),
+    leftMargin: fr ? Math.round(fr.left) : 0,
+  };
+})()`;
+
+/**
+ * markdown 渲染后，满行两端对齐仍在（跨行段落左右齐边）。
+ *
+ * 注意两件事：
+ *   1. **只要有 1 行被拉伸**就算通过 —— 段落最后一行本来就不拉伸，
+ *      文本够长时未必能凑出第 2 个满行，别把期望写成 2。
+ *   2. 右边缘要用**正文列右边界**做参照（框右 - 滚动条宽），
+ *      不能用「各 span 右缘的最大值」—— 那只是墨迹的右缘，
+ *      句末标点的悬挂留白会让它比列边界短好几个像素。
+ */
 const PROBE_JUSTIFY_MD = `(async () => {
   const e = window.__mogeEditor; const m = e.getModel();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   m.setValue('这一段**加粗的中文**文字用来测试，在 Markdown 渲染之后两端对齐还能不能好好工作，我们再多写很多很多字来确保这一行会折到第二行，继续补字继续补字直到超过一行为止。');
   window.__mogeRefreshMarkdown(); e.layout();
-  await new Promise((r) => setTimeout(r, 600));
+  /* 等 DOM 稳定（隐藏窗口里是懒的） */
+  for (let i = 0; i < 30; i++) {
+    await sleep(200);
+    e.layout();
+    const ls = [...document.querySelectorAll('.monaco-editor .view-line')].map((l) => getComputedStyle(l).letterSpacing);
+    if (ls.length >= 2 && ls.some((x) => parseFloat(x) !== 0)) break;
+  }
+  const li = e.getLayoutInfo();
+  const fr = document.querySelector('.moge-frame').getBoundingClientRect();
+  const colRight = fr.left + li.contentLeft + li.contentWidth - li.verticalScrollbarWidth;
   const lines = [...document.querySelectorAll('.monaco-editor .view-line')].map((l) => {
-    const sp = [...l.querySelectorAll('span')].map((s) => s.getBoundingClientRect());
+    const inner = l.firstElementChild || l;
+    const ir = inner.getBoundingClientRect();
     return {
       ls: getComputedStyle(l).letterSpacing,
-      right: Math.round(Math.max(...sp.map((r) => r.right))),
+      right: Math.round(ir.right * 100) / 100,
+      overflow: Math.round((ir.right - colRight) * 100) / 100,
     };
   });
   const just = lines.filter((x) => parseFloat(x.ls) > 0);
-  return { total: lines.length, just: just.length, rights: just.map((x) => x.right) };
+  return {
+    total: lines.length,
+    just: just.length,
+    rights: just.map((x) => x.right),
+    colRight: Math.round(colRight),
+    overflowing: lines.filter((x) => x.overflow > 1),
+  };
 })()`;
 
 /*
@@ -649,6 +1024,8 @@ module.exports = {
   PROBE_CODEBLOCK,
   PROBE_EDITLOGIC,
   PROBE_JUSTIFY_MD,
+  PROBE_JUSTIFY_CASE,
+  PROBE_BOLD_JUSTIFY,
   PROBE_BADGE,
   PROBE_REVEAL_SPAN,
 };

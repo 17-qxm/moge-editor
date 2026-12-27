@@ -186,6 +186,21 @@ const MOGE_TRAIL_CACHE = new Map();
 let MOGE_TRAIL_CANVAS = null;
 
 /**
+ * 每字字距压缩量的上限（px）。
+ *
+ * 字距压得太狠字会挤在一起，一眼就能看出来。
+ *
+ * 实测「markdown 加粗 + monaco 度量偏差」那种情况需要 0.4~0.8px/字，
+ * 所以 1.0px 是「够用又不至于挤」的折中。
+ *
+ * ⚠️ **这是有边界的**：一行 48 字最多吸收 48px 的溢出。
+ * 溢出超过这个量（极端情况：整行都是加粗的超长英文单词）时，
+ * 末尾仍然会被正文列裁掉 —— 那种情况靠「换字体 / 缩小字号」解决，
+ * 硬压字距只会让整行挤成一团。
+ */
+const MOGE_MAX_TIGHTEN = 1.0;
+
+/**
  * 用离屏 canvas 量一个字符的尾部留白。
  *
  * 优先用 TextMetrics.actualBoundingBoxRight（Chrome/Edge 都支持）：
@@ -258,6 +273,14 @@ function mogeMeasureTrailingWhitespace(font, fontSize, ch) {
 }
 
 /**
+ * 零宽字符（不占宽度，也不吃字距）。
+ *
+ * monaco 渲染空白时会写「nbsp + U+2060(word joiner)」两个字符，
+ * U+2060 是零宽的 —— 算进字符数会让摊字距的分母偏大。
+ */
+const MOGE_ZERO_WIDTH_RE = /[\u200B-\u200F\u2060\uFEFF]/g;
+
+/**
  * 数一行里「真正渲染出来」的字符数。
  *
  * letter-spacing 是按**渲染出来的**字符加的：被 display:none 藏起来的
@@ -275,8 +298,15 @@ function mogeVisibleCharCount(el) {
     const walk = (node) => {
         for (let child = node.firstChild; child; child = child.nextSibling) {
             if (child.nodeType === 3) {
-                // 文本节点
-                n += Array.from(child.nodeValue || '').length;
+                /*
+                 * 文本节点：去掉零宽字符。
+                 * monaco 渲染空白时会写「nbsp + U+2060(word joiner)」两个字符，
+                 * U+2060 是零宽的 —— 它不占宽度也不吃字距，算进去会让分母偏大。
+                 */
+                const v = child.nodeValue || '';
+                if (v) {
+                    n += v.replace(MOGE_ZERO_WIDTH_RE, '').length;
+                }
             } else if (child.nodeType === 1) {
                 // 元素节点：display:none 的（隐藏的 markdown 标记）不算
                 const inline = child.style;
@@ -285,6 +315,19 @@ function mogeVisibleCharCount(el) {
                 }
                 const cs = getComputedStyle(child);
                 if (cs && cs.display === 'none') {
+                    continue;
+                }
+                /*
+                 * .mtkz —— monaco 渲染出来的「定宽空白盒」。
+                 * 它被写了显式的 style="width:Npx"，宽度是**写死的**，
+                 * 父级的 letter-spacing 加不进去 => 它**不吃字距**。
+                 *
+                 * 而它内部的空格字符是可见的（display 是 inline-block），
+                 * 所以只按 display:none 过滤会把它算进字符数 ->
+                 * 分母偏大 -> 每字补得不够 -> 这一行的右边界齐不了。
+                 * （选中一行时就会出现：renderWhitespace='selection'）
+                 */
+                if (child.classList && child.classList.contains('mtkz')) {
                     continue;
                 }
                 n += mogeVisibleCharCount(child);
@@ -396,11 +439,6 @@ const JUSTIFY_METHOD = `
             } catch (e) {
                 continues = false;
             }
-            if (!continues) {
-                // 段落末行：保持左对齐（第二遍统一清字距）
-                items.push({ line: line, domNode: domNode, inner: inner, skip: true, count: 0 });
-                continue;
-            }
             const count = mogeVisibleCharCount(inner);
             if (!count) {
                 // 整行都被藏起来了（空行 / 纯标记行）=> 清字距
@@ -409,7 +447,12 @@ const JUSTIFY_METHOD = `
             }
             // 行尾标点 token（由 viewLine.js 的 inline decoration 单独分出来）
             const punctEl = inner.querySelector ? inner.querySelector('.moge-justify-punctuation') : null;
-            items.push({ line, domNode, inner, punctEl: punctEl, count: count });
+            /*
+             * 段落末行（continues = false）本来不拉伸，但**要量**：
+             * markdown 加粗会让渲染出来的宽度比 monaco 估的大（见下面的阈值注释），
+             * 末行太宽时末尾的字会被裁掉 —— 所以末行也要能「压回来」。
+             */
+            items.push({ line, domNode, inner, punctEl: punctEl, count: count, continues: continues });
         }
 
         // 第二遍（只写）：清掉旧字距（monaco 会复用 DOM 节点）+ 把待测行归零
@@ -472,7 +515,42 @@ const JUSTIFY_METHOD = `
             const naturalWidth = item.naturalWidth;
             const deficit = targetWidth - naturalWidth;
             const charWidth = naturalWidth / item.count;
-            // 已经是满行（没有剩余空间）就不动
+
+            /*
+             * 段落末行：本来不拉伸（保持左对齐），但**太宽时要压回来** ——
+             * markdown 加粗让渲染宽度超过了 monaco 估的宽度，
+             * 不压的话末尾的字会被正文列的右边裁掉。
+             * 只压不拉：deficit >= 0 就原样不动。
+             */
+            if (!item.continues) {
+                if (deficit >= 0) {
+                    item.domNode.style.letterSpacing = '';
+                    item.line.resetCachedWidth();
+                    continue;
+                }
+                const overLimit = Math.max(charWidth * 2, targetWidth * 0.12);
+                if (deficit < -overLimit) {
+                    item.domNode.style.letterSpacing = '';
+                    item.line.resetCachedWidth();
+                    continue;
+                }
+                /* 每字压缩量也有上限（压太狠字会挤在一起） */
+                const tight = Math.max(deficit / item.count, -MOGE_MAX_TIGHTEN);
+                /*
+                 * 压到上限还补不平 => 这一行注定溢出正文列，末尾的字会被裁。
+                 * 打个标记，让「裁字」这件事可观测（而不是静默放行）。
+                 */
+                if (tight * item.count > deficit) {
+                    item.domNode.setAttribute('data-moge-overflow', '1');
+                } else {
+                    item.domNode.removeAttribute('data-moge-overflow');
+                }
+                item.domNode.style.letterSpacing = tight + 'px';
+                item.line.resetCachedWidth();
+                continue;
+            }
+
+            // 已经在目标宽度上了（缺口小于 0.5px）就不动
             // 注意：行尾有可悬挂的标点时例外 —— 那一行的墨迹仍然短了一截
             if (Math.abs(deficit) < 0.5 && !item.trail) {
                 item.domNode.style.letterSpacing = '';
@@ -482,14 +560,31 @@ const JUSTIFY_METHOD = `
             // 保护阈值：只拦「病态」的行。
             //   · deficit 很大（差掉半个正文区）=> 这一行多半不是折行挤下来的满行
             //     （例如后面跟着一个超长不可断的英文单词），硬拉会稀拉；
-            //   · deficit 为负（这一行比正文区还宽，通常是中文禁则让 monaco
-            //     多塞了一个字进来）=> 用负字距压回去，保证右边界仍然齐平。
-            if (deficit > targetWidth * 0.5 || deficit < -charWidth * 2) {
+            //   · deficit 为负（这一行比正文区还宽）=> 用负字距压回去，保证右边界仍然齐平。
+            //
+            // 「比正文区还宽」的几种常见原因：
+            //   · 中文禁则让 monaco 多塞了一个字进来；
+            //   · **Markdown 加粗**：monaco 是按 400 字重算换行点的，但加粗的
+            //     拉丁字母每字会宽 0.3px 左右（Songti 这类字体没有真粗体，
+            //     浏览器合成出来的会略微变宽）。于是一行加粗文字渲染出来比
+            //     monaco 估的宽 —— 整行溢出正文列，末尾的字还会被裁掉。
+            //     （实测：EULA.md 里一行有 42 个加粗拉丁字母，超出 27px。）
+            //   · monaco 的内部字体度量与浏览器实际渲染有系统性偏差
+            //     （实测同一段文字，monaco 估 ~770px、浏览器渲染 806px）。
+            //
+            // 所以阈值放宽成「正文区的 12% 与两个字宽里取大的那个」：
+            // 加粗（以及 monaco 度量与浏览器渲染的系统性偏差）差的那点宽度能压回去
+            // （实测字距收紧 0.4~0.8px/字），真正病态的行（超长英文单词）还是会被拦下。
+            const overLimit = Math.max(charWidth * 2, targetWidth * 0.12);
+            if (deficit > targetWidth * 0.5 || deficit < -overLimit) {
                 item.domNode.style.letterSpacing = '';
                 item.line.resetCachedWidth();
+                item.domNode.removeAttribute('data-moge-overflow');
                 continue;
             }
             let spacing;
+            /* 末字 token 是否自带字距（自带的话它就不吃父级的字距） */
+            let punctOwnSpacing = false;
             if (item.trail > 0) {
                 // ── 句末标点的「负字距补偿」────────────────────────────
                 //  末字（。，、；：！？）字形框右边有一大片空白（trail），
@@ -513,6 +608,7 @@ const JUSTIFY_METHOD = `
                 if (hang > 0 && spacingWithHang > 0) {
                     spacing = spacingWithHang;
                     item.punctEl.style.letterSpacing = (-hang) + 'px';
+                    punctOwnSpacing = true;
                 } else {
                     spacing = deficit / item.count;
                 }
@@ -520,9 +616,85 @@ const JUSTIFY_METHOD = `
                 // letter-spacing 会在最后一个字符之后也加一份，因此除以字符总数
                 spacing = deficit / item.count;
             }
+            /*
+             * 每字压缩量的上限：字距压得太狠字会挤在一起（看得出来的）。
+             * 实测加粗那种情况需要 0.4~0.8px/字，所以 1.0px 是「够用又不至于挤」的折中。
+             */
+            if (spacing < -MOGE_MAX_TIGHTEN) {
+                spacing = -MOGE_MAX_TIGHTEN;
+            }
+            /*
+             * 压到上限还补不平 => 这一行注定溢出正文列，末尾的字会被裁。
+             * 打个标记，让「裁字」这件事可观测（而不是静默放行）。
+             */
+            if (spacing * item.count > deficit) {
+                item.domNode.setAttribute('data-moge-overflow', '1');
+            } else {
+                item.domNode.removeAttribute('data-moge-overflow');
+            }
             item.domNode.style.letterSpacing = spacing + 'px';
+            item.punctOwnSpacing = punctOwnSpacing;
             // 让 monaco 丢弃该行缓存的像素偏移，下次按新布局重新测量
             item.line.resetCachedWidth();
+        }
+
+        /*
+         * ── 第五遍：复核 ────────────────────────────────────────
+         * 上面是「按估计摊字距」：除数是**可见字符数**，
+         * 但真正吃字距的字符数未必等于它 ——
+         *   · 隐藏的 markdown 标记（display:none）不生成盒子，不吃字距 ✔（已排除）
+         *   · monaco 的 .mtkz（定宽空白盒，renderWhitespace='selection' 且该行有选中时出现）
+         *     宽度是写死的，也不吃字距 ✔（已在 mogeVisibleCharCount 里排除）
+         *   · 段首的 text-indent（显示级缩进）是**加性常量**：它计入了自然宽度，
+         *     但不随字距变化 —— 而 deficit = 目标宽度 - 自然宽度 已经把它算进去了，
+         *     摊到 count 个字上依然是精确的，所以**不需要**特殊处理。
+         * 所以这里量一次**实际**宽度，再补一次差值 ——
+         * 这样「右边缘落在正文列边界上」才是真的，而不是估出来的。
+         *
+         * 读写**分开**：先全部量完，再全部写。
+         * 读写交替会让浏览器在每一行之后强制同步重排（layout thrashing）——
+         * 可见行数 N 次全量重排，滚动会卡。
+         */
+        const corrections = [];
+        for (const item of measurable) {
+            if (item.skip || !item.count) {
+                continue;
+            }
+            const actual = item.inner.getBoundingClientRect().width;
+            if (!actual) {
+                continue;
+            }
+            const err = targetWidth - actual;
+            if (Math.abs(err) < 0.5) {
+                continue;
+            }
+            const cur = parseFloat(item.domNode.style.letterSpacing);
+            if (!Number.isFinite(cur)) {
+                continue;
+            }
+            /*
+             * 真正吃**父级**字距的字符数：
+             * 末字标点被单独分成了一个 token，**只有在第四遍给它设了自己的字距时**
+             * （hang 分支），它才覆盖父级 —— 这时父级字距只作用在 count - 1 个字符上。
+             * 回退分支里它没有自己的字距，照样吃父级的 —— 那就是 count 个。
+             * （第四遍的 hang 公式用的也是 count - 1，这里要保持一致。）
+             */
+            const eaters = item.punctOwnSpacing ? Math.max(1, item.count - 1) : Math.max(1, item.count);
+            let next = cur + err / Math.max(1, eaters);
+            if (next < -MOGE_MAX_TIGHTEN) {
+                next = -MOGE_MAX_TIGHTEN;
+            }
+            if (next === cur) {
+                /* 已经顶到限幅，再补也没用 —— 标记一下「压不回来」 */
+                item.domNode.setAttribute('data-moge-overflow', '1');
+                continue;
+            }
+            corrections.push({ item: item, next: next });
+        }
+        /* 只写不读：避免逐行强制重排 */
+        for (const c of corrections) {
+            c.item.domNode.style.letterSpacing = c.next + 'px';
+            c.item.line.resetCachedWidth();
         }
     }
 `;
@@ -958,6 +1130,26 @@ function mogeIsFullyHidden(lineContent, hiddenRanges) {
     visible += lineContent.substring(pos);
     return visible.trim().length === 0;
 }
+
+/**
+ * 全角字符判定 —— **两种包布局都要能用**。
+ *
+ *   · monaco-editor-core（扩展用）：只有具名的 strings.isFullWidthCharacter
+ *   · monaco-editor（完整包，主仓库用）：只有具名的 isFullWidthCharacter
+ *
+ * 之前这里写死了 strings.isFullWidthCharacter，
+ * 在完整包下会抛 ReferenceError（strings is not defined）——
+ * 折行计算整个崩掉（主仓库的 ui-test 有 7 项因此失败）。
+ */
+function mogeIsFullWidthCharacter(charCode) {
+    if (typeof isFullWidthCharacter === 'function') {
+        return isFullWidthCharacter(charCode);
+    }
+    if (typeof strings !== 'undefined' && strings && typeof strings.isFullWidthCharacter === 'function') {
+        return strings.isFullWidthCharacter(charCode);
+    }
+    return false;
+}
 `;
 
 // renderLine 的新版本：隐藏区间套 display:none 的 span
@@ -1016,10 +1208,11 @@ const DOM_RENDER_LINE = `function renderLine(lineContent, initialVisibleColumn, 
         let fixedWidthRange = fixedWidthRanges[fixedWidthRangeIndex];
         const startsFixedWidth = fixedWidthRange && fixedWidthRange.startOffset === charIndex;
         const charCode = lineContent.charCodeAt(charIndex);
-        const isFullWidthCharacter = fullwidthCharacterWidth !== undefined && strings.isFullWidthCharacter(charCode);
+        /* 局部常量会遮蔽 import，所以名字跟原版错开 */
+        const isFullWidthChar = fullwidthCharacterWidth !== undefined && mogeIsFullWidthCharacter(charCode);
         /* 隐藏区间里不再切 span：里面的字符全都 display:none，
          * 切了也没意义，反而会把「span ↔ 字符偏移」的对应关系弄乱。 */
-        const useFullWidthSpan = isFullWidthCharacter && !inHiddenRange;
+        const useFullWidthSpan = isFullWidthChar && !inHiddenRange;
         if (inHiddenRange) {
             fixedWidthRange = undefined;
         }
@@ -1123,7 +1316,7 @@ const DOM_RENDER_LINE = `function renderLine(lineContent, initialVisibleColumn, 
                     sb.appendCharCode(0xFFFD);
                     break;
                 default:
-                    if (strings.isFullWidthCharacter(charCode)) {
+                    if (mogeIsFullWidthCharacter(charCode)) {
                         charWidth++;
                     }
                     if (charCode < 32) {

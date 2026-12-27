@@ -1428,6 +1428,8 @@ const MAX_WIDTH = 1240;
 
 let frame = null;
 let columnWidth = DEFAULT_WIDTH;
+let handleLeft = null;
+let handleRight = null;
 
 /**
  * 正文列：居中定宽，左右各一条可拖拽的边缘（和网页版一样）。
@@ -1441,9 +1443,11 @@ function createFrame(host) {
   const left = document.createElement('div');
   left.className = 'moge-handle moge-handle-left';
   left.title = '拖拽调整正文列宽度（双击复位）';
+  handleLeft = left;
   const right = document.createElement('div');
   right.className = 'moge-handle moge-handle-right';
   right.title = '拖拽调整正文列宽度（双击复位）';
+  handleRight = right;
 
   const editorHost = document.createElement('div');
   editorHost.className = 'moge-editor-host';
@@ -1514,42 +1518,95 @@ function applyContentWidthSetting() {
 /**
  * 设置正文列宽。
  *
- * `px` = 0 表示**满宽**（moge.contentWidth = 0）——
- * 以前 `configured || DEFAULT_WIDTH` 把 0 变成了 780，满宽根本做不到。
+ * `px` 是**正文列**的宽度（文字真正占的那一块），
+ * 0 表示**满宽**（moge.contentWidth = 0）。
  */
 function applyColumnWidth(px) {
   const n = Math.round(Number(px) || 0);
   if (n <= 0) {
     /* 满宽：不设上限，让它跟着窗口 */
     columnWidth = 0;
-    if (frame) {
-      frame.style.width = '100%';
-      frame.style.maxWidth = 'none';
-    }
-    if (typeof applyGutterShift === 'function') applyGutterShift();
-    return;
+  } else {
+    columnWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, n));
   }
-  const max = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, n));
-  columnWidth = max;
-  if (frame) {
-    frame.style.width = max + 'px';
-    frame.style.maxWidth = 'none';
-  }
-  if (typeof applyGutterShift === 'function') applyGutterShift();
+  applyGutterShift();
+  /*
+   * 改了列宽要重新折行 —— 编辑器框的宽度变了，但 monaco 的 ResizeObserver
+   * 在隐藏窗口里可能不触发，行的折行位置就会停在旧宽度上（看着像没生效）。
+   */
+  if (editor && typeof editor.layout === 'function') editor.layout();
 }
 
 /**
- * 「居中」不算行号那一块：行号在左侧占了 contentLeft px。
- * 在右侧补同样宽度（等价于把正文列向右移 contentLeft/2）→ 可视文本区才真正居中。
+ * 排版：把「行号那一块」挪到正文列**左边**的空白里。
+ *
+ * 以前 Monaco 的编辑器框就是正文列的宽度，行号（contentLeft，约 71px）
+ * 吃在列的左边 —— 于是：
+ *   · 你拖出来的列宽其实**不含**行号，文字比列的左边缘右移了一大截；
+ *   · 右边也就没有地方留白。
+ *
+ * 现在编辑器框比正文列宽出「行号 + 滚动条」：
+ *   · 正文列的宽度 = 你拖出来的那个数（780 就是 780 宽的文字区）；
+ *   · 行号挂在正文列左边的空白里；
+ *   · 右边自然多出一份空白（滚动条那一块）；
+ *   · 正文列在窗口里居中。
  */
 function applyGutterShift() {
   if (!frame || !editor) return;
   const li = editor.getLayoutInfo ? editor.getLayoutInfo() : null;
-  const g = li ? li.contentLeft || 0 : 0;
-  /* 尺寸允许（除正文列外还放得下行号那一块）才往左挪；不够就保持 50% 居中 */
-  const room = window.innerWidth - columnWidth;
-  const shift = room >= g ? g / 2 : 0;
-  frame.style.setProperty('--moge-gutter-shift', Math.round(shift) + 'px');
+  if (!li) return;
+  const g = li.contentLeft || 0; /* 行号那一块的宽度 */
+  const vsw = li.verticalScrollbarWidth || 0; /* 垂直滚动条 */
+  const hostEl = frame.parentElement;
+  const hostW = hostEl
+    ? hostEl.getBoundingClientRect().width
+    : window.innerWidth;
+
+  if (columnWidth <= 0) {
+    /* 满宽：正文区铺满整个窗口（行号照样在左边） */
+    frame.style.width = '100%';
+    frame.style.maxWidth = 'none';
+    frame.style.left = '0px';
+    frame.style.transform = 'none';
+    positionHandles(g, 0);
+    return;
+  }
+
+  /*
+   * 编辑器框 = 正文列 + 行号 + 滚动条
+   *
+   * 窗口不够宽时（正文列比窗口还宽）：编辑器框**铺满窗口**，
+   * 行号留在框内的左边，正文列会比设定的窄一点（monaco 按可用宽度折行）。
+   *
+   * 早先这里是把框宽夹到 hostW、却仍然按「居中」算 left，
+   * 于是 left = 0 - 行号宽 ≈ -71px —— 编辑器框有 71px 跑到窗口外面，
+   * 行号被切掉、右侧内容也看不见了。
+   */
+  let total = columnWidth + g + vsw;
+  let left;
+  if (total > hostW) {
+    total = hostW;
+    left = 0;
+  } else {
+    /* 正文列居中：文字左边缘 = (可用宽度 - 正文列宽) / 2 */
+    const textLeft = Math.max(0, (hostW - columnWidth) / 2);
+    left = textLeft - g;
+  }
+  frame.style.width = total + 'px';
+  frame.style.maxWidth = 'none';
+  frame.style.transform = 'none';
+  frame.style.left = Math.round(left) + 'px';
+
+  positionHandles(g, vsw);
+}
+
+/**
+ * 拖拽把手贴在**正文列**的两条边上（不是编辑器框的边）。
+ * g = 行号宽度，vsw = 滚动条宽度。
+ */
+function positionHandles(g, vsw) {
+  if (handleLeft) handleLeft.style.left = Math.round(g - 5) + 'px';
+  if (handleRight) handleRight.style.right = Math.round(vsw - 5) + 'px';
 }
 
 /** @returns {{columnWidth?: number, zoomFactor?: number} | null} */
