@@ -114,6 +114,7 @@ const HARNESS_HTML = `<!DOCTYPE html>
 <script src="/lib/markdown.js"></script>
 <script src="/lib/paste-md.js"></script>
 <script src="/media/markdown-view.js"></script>
+<script type="module" src="/media/math-view.js"></script>
 <script type="module" src="/media/moge-editor.js"></script>
 <script>
   /* 兜底：万一 ready 没来（老页面），30 秒后也发一次 init */

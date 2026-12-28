@@ -268,6 +268,12 @@
         return this.starts[this.posAt(offset).line - 1];
       },
 
+      /* 第 n 行（1 起）的起始偏移 */
+      lineStartOf: function (lineNumber) {
+        var n = clamp(lineNumber, 1, this.starts.length) - 1;
+        return this.starts[n];
+      },
+
       /* 所在行的结束偏移（不含换行符） */
       lineEnd: function (offset) {
         var o = clamp(offset, 0, this.length);
@@ -356,6 +362,10 @@
       revealLine: -1,
       setRevealLine: function (lineNumber) {
         this.revealLine = isNum(lineNumber) ? lineNumber : -1;
+      },
+      /* 这一行是不是「光标所在行」 */
+      isRevealedLine: function (lineNumber) {
+        return isNum(lineNumber) && this.revealLine === lineNumber;
       },
 
       /*
@@ -454,6 +464,19 @@
             description: describe(base || 'moge-md-line'),
           },
         });
+      },
+
+      /*
+       * 把一段范围的**行高压成 0**（Monaco 的 lineHeight 装饰选项是「倍数」，
+       * 0 → 0 像素）。
+       *
+       * ⚠️ 实测在 monaco 0.58 上**不生效**（整行文字范围的装饰没走到
+       * customLineHeight 那条路径）—— 留着备用，等 monaco 支持了再启用。
+       * 现在公式在渲染态的空白行由「viewZone 插在块后面」来规避。
+       */
+      collapseRange: function (start, end) {
+        if (!isNum(start) || !isNum(end) || end <= start) return;
+        push(start, end, 'moge-md-collapsed', 'moge-md-collapsed', { lineHeight: 0 });
       },
 
       /* 隐藏一段 */
@@ -621,13 +644,41 @@
 
   /* ------------------------------------------------------- 块 / 行内语法 */
 
-  function applyBlock(b, ctx, block) {
+  function applyBlock(b, ctx, block, caret) {
     if (!block || typeof block !== 'object') return;
     var start = block.start;
     var end = block.end;
     if (!isNum(start) || !isNum(end) || end <= start) return;
 
     switch (block.type) {
+      case 'mathBlock': {
+        /*
+         * 块级公式 $$…$$：
+         *   · 渲染态：源码全藏（`$$` 定界符 + 所有内容行），
+         *     渲染结果由 math-view.js 用 viewZone 放在原位置。
+         *   · 编辑态：源码要露出来（用户在下面直接改 LaTeX）。
+         *
+         * 判断「光标是否在这个块里」用**偏移范围**，不是行号 ——
+         * 多行块里光标落在任意一行都要露出源码。
+         */
+        if (!(caret >= block.start && caret <= block.end)) {
+          b.hideBlockMarker(block.marker, 'moge-md-math');
+          if (block.closeMarker) b.hideBlockMarker(block.closeMarker, 'moge-md-math');
+          /* 内容行也藏（多行块） */
+          if (block.texLines && block.texLines.length) {
+            for (var tl = 0; tl < block.texLines.length; tl++) {
+              b.hide(block.texLines[tl].start, block.texLines[tl].end, 'moge-md-math');
+            }
+          }
+          /*
+           * 藏了文字但**行高还在** → 公式的位置会空出几行。
+           * monaco 0.58 不支持把行高压成 0（实测），所以靠「viewZone 的位置」
+           * 来规避：渲染态把渲染结果放在块的**后面**（空白就成了上边距）。
+           * （见 media/math-view.js）
+           */
+        }
+        break;
+      }
       case 'heading': {
         var lvl = Math.round(clamp(block.level || 1, 1, 6));
         /*
@@ -763,6 +814,19 @@
         case 'link':
           b.style(s, e, 'moge-md-link', 'moge-md-link');
           break;
+        case 'math':
+          /*
+           * 行内公式 $…$：
+           *   · 渲染态：TeX 正文**藏起来**（渲染结果由 math-view.js 放在上面），
+           *     两个 `$` 也藏起来；
+           *   · 编辑态：TeX 正文**要露出来**（就地编辑，Typora 式），
+           *     所以给它加等宽样式（提示「这是 LaTeX 源码」）。
+           *
+           * 露出与否由外层的 setRevealInline 控制（hideInline 会看它）。
+           */
+          b.style(s, e, 'moge-md-math-src', 'moge-md-math-src');
+          b.hideInline(s, e, 'moge-md-math');
+          break;
         default:
           break;
       }
@@ -774,6 +838,11 @@
         break;
       case 'image':
         b.renderImage(inl);
+        break;
+      case 'math':
+        /* 行内公式：只藏两个定界符，TeX 正文留着（编辑态要能看见） */
+        b.hideInline(inl.markerStart, inl.markerStart + 1, 'moge-md-math');
+        b.hideInline(inl.markerEnd - 1, inl.markerEnd, 'moge-md-math');
         break;
       case 'bold':
       case 'bold italic':
@@ -976,7 +1045,7 @@
     b.setRevealLine(caretLine);
     for (var i = 0; i < blocks.length; i++) {
       try {
-        applyBlock(b, ctx, blocks[i]);
+        applyBlock(b, ctx, blocks[i], caret);
       } catch (_) {
         /* 一块出问题不影响其它块 */
       }

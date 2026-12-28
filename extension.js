@@ -218,6 +218,12 @@ function editorHtml(webview, extensionUri) {
   /* 扫描器放在 lib/ 下（和 Node 侧共用一份），webview 直接引它 */
   const mdScanUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'lib', 'markdown.js'));
   const mdViewUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'markdown-view.js'));
+  /*
+   * 数学公式的渲染层（media/math-view.js）。
+   * 用 `<script type="module">` 引入 —— 它内部要 `import('./katex-loader.js')`
+   * 做 KaTeX 的按需加载。
+   */
+  const mathViewUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'math-view.js'));
   /* 富文本粘贴 → Markdown 的转换器（lib/paste-md.js）。
      跟 markdown.js 一样是「双模式」文件（CommonJS + <script> 全局），
      所以用普通 <script src> 引入 —— ESM import 会因为 `module` 未定义而失败，
@@ -255,6 +261,7 @@ function editorHtml(webview, extensionUri) {
 <script nonce="${n}" src="${mdScanUri}"></script>
 <script nonce="${n}" src="${mdViewUri}"></script>
 <script nonce="${n}" src="${pasteMdUri}"></script>
+<script nonce="${n}" type="module" src="${mathViewUri}"></script>
 <script nonce="${n}" type="module" src="${scriptUri}"></script>
 </body>
 </html>`;

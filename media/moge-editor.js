@@ -880,9 +880,38 @@ function refreshMarkdown() {
     });
     markdownScan = scan;
     applyCodeHighlight(scan);
+    applyMathRendering(scan, caretOffset);
   } catch (e) {
     /* 渲染失败不影响编辑 */
     console.warn('[moge] markdown 渲染失败：', e);
+  }
+}
+
+/**
+ * 数学公式的渲染（KaTeX）。
+ *
+ * 公式的 HTML 走 **viewZone**（Monaco 的 decoration 只能注入单行纯文本，
+ * 装不下 KaTeX 的 HTML），细节见 media/math-view.js。
+ *
+ * 这里是**异步**的：KaTeX 按需加载 + 挂载后才知道渲染高度。
+ * 加载失败会降级（公式显示成源码，不白屏）。
+ */
+function applyMathRendering(scan, caretOffset) {
+  const view = globalThis.MathView;
+  if (!view || typeof view.applyMath !== 'function') return;
+  try {
+    const p = view.applyMath(editor, model, scan, {
+      caretOffset,
+      fontSize: effectiveFontSize(),
+      lineHeight: editor.getOption(monaco.editor.EditorOption.lineHeight) || 24,
+    });
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        /* applyMath 内部已经处理过降级 */
+      });
+    }
+  } catch (e) {
+    /* 公式渲染失败不影响别的功能 */
   }
 }
 

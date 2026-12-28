@@ -247,3 +247,51 @@ html[data-moge-dark] .monaco-editor .moge-md-syn-tag { color: #569cd6; }
 html[data-moge-dark] .monaco-editor .moge-md-syn-attribute { color: #9cdcfe; }
 html[data-moge-dark] .monaco-editor .moge-md-syn-annotation { color: #c586c0; }
 html[data-moge-dark] .monaco-editor .moge-md-syn-regexp { color: #d16969; }
+
+/* ---------------------------------------------------------- 数学公式 */
+
+/*
+ * 渲染结果（KaTeX 的 HTML）放在 viewZone 里 —— Monaco 的 decoration
+ * 只能注入单行纯文本，装不下 KaTeX 的 HTML（详见 media/math-view.js）。
+ */
+.moge-md-math {
+  box-sizing: border-box;
+  /* 公式的颜色跟着编辑器前景色走（KaTeX 默认继承） */
+  color: var(--vscode-editor-foreground, inherit);
+  /* 别让公式把整行的基线拽歪 */
+  vertical-align: baseline;
+}
+
+/* 块级公式：独占一块、水平居中 */
+.moge-md-math-block {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* 行内公式：跟着文字流走 */
+.moge-md-math-inline {
+  display: inline-block;
+  vertical-align: middle;
+  line-height: 1;
+}
+
+/*
+ * 行内公式的**源码**（编辑态就地显示）。
+ * 用等宽字体 + 代码块底色 + 左边一条竖线 —— 提示「这是 LaTeX 源码」。
+ */
+.monaco-editor .moge-md-math-src {
+  font-family: var(--vscode-editor-font-family, Consolas, 'Courier New', monospace);
+  background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.15));
+  border-left: 2px solid var(--vscode-textLink-foreground, #3794ff);
+  padding: 0 4px;
+  border-radius: 2px;
+}
+
+/* KaTeX 报错时的降级：红色 + 可复制 */
+.moge-md-math .katex-error {
+  color: var(--vscode-errorForeground, #f48771);
+}
