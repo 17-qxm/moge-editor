@@ -287,7 +287,7 @@
         "moge.followVSCodeIndent": {
           "type": "boolean",
           "default": true,
-          "description": "缩进跟随 VS Code 自己的 editor.tabSize / editor.insertSpaces / editor.detectIndentation（关掉则用下面这几项）。"
+          "description": "缩进跟随 VS Code 自己的 editor.tabSize / editor.insertSpaces（关掉则用下面这几项）。"
         },
         "moge.insertSpaces": {
           "type": "boolean",
@@ -337,7 +337,7 @@
           "default": 780,
           "minimum": 0,
           "maximum": 1240,
-          "description": "正文列宽度（px）。正文列居中显示，左右边缘可以拖拽调整；0 = 满宽铺满。"
+          "description": "正文列（文字区）宽度（px），不含行号那一块 —— 行号挂在正文列左边的空白里。居中显示，左右边缘可以拖拽调整；0 = 满宽铺满。"
         }
       }
     }
