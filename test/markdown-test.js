@@ -847,6 +847,130 @@ test('判断接口：describeOffset 说出光标所在行是什么', () => {
   eq(info.indent, 4, '缩进 4 格');
 });
 
+/* ------------------------------------------------ 数学公式：$…$ / $$…$$ */
+
+/** 取出一条行内公式 */
+function mathOf(text) {
+  const r = scan(text);
+  const m = r.inlines.filter((x) => x.type === 'math');
+  return { r: r, math: m, block: r.blocks.filter((x) => x.type === 'mathBlock') };
+}
+
+test('数学：$x$ 是行内公式，藏掉两个定界符', () => {
+  const text = '$x$';
+  const m = mathOf(text).math;
+  eq(m.length, 1, '识别出一条公式');
+  eq(m[0].type, 'math', '类型是 math');
+  eq(m[0].display, false, '是行内公式');
+  eq(m[0].start, 1, 'TeX 正文从 $ 之后开始');
+  eq(m[0].end, 2, 'TeX 正文到第二个 $ 之前结束');
+  eq(m[0].markerStart, 0, 'marker 从第一个 $ 开始');
+  eq(m[0].markerEnd, 3, 'marker 到第二个 $ 结束');
+  eq(m[0].tex, 'x', 'tex 是公式正文');
+  deepEq(m[0].hide, [[0, 1], [2, 3]], 'hide 是前后两个定界符');
+});
+
+test('数学：闭 $ 后紧跟数字不算公式（$100 和 $200 是两个价格）', () => {
+  eq(mathOf('$100 和 $200').math.length, 0, '不识别成公式');
+});
+
+test('数学：闭 $ 后跟数字、但闭 $ 前是 } 时放行', () => {
+  eq(mathOf('$\\text{abc}$5').math.length, 1, '识别成公式');
+});
+
+test('数学：开 $ 后是空白 / 闭 $ 前是空白都不算', () => {
+  eq(mathOf('$ x $').math.length, 0, '开 $ 后空白 → 不算');
+  eq(mathOf('$x $').math.length, 0, '闭 $ 前空白 → 不算');
+});
+
+test('数学：空内容与未闭合都不算公式', () => {
+  eq(mathOf('$$').math.length, 0, '空的不算');
+  eq(mathOf('$x').math.length, 0, '没闭合的不算');
+});
+
+test('数学：\\$ 是转义，不是定界符', () => {
+  eq(mathOf('\\$x\\$').math.length, 0, '转义的 $ 不算');
+});
+
+test('数学：a$b$c 算公式（不做 alpha 边界，与 Pandoc 一致）', () => {
+  eq(mathOf('a$b$c').math.length, 1, '识别成公式');
+});
+
+test('数学：行内代码里的 $ 不是公式', () => {
+  const r = mathOf('`$x$`').r;
+  eq(r.inlines.filter((x) => x.type === 'math').length, 0, '代码里的不算公式');
+  eq(r.inlines.filter((x) => x.type === 'code').length, 1, '但它是行内代码');
+});
+
+test('数学：行内公式不跨行', () => {
+  eq(mathOf('$a +\nb$').math.length, 0, '跨行的不算');
+});
+
+test('数学：公式里的 * 不是斜体', () => {
+  const r = mathOf('$a*b*c$').r;
+  eq(r.inlines.filter((x) => x.type === 'italic').length, 0, '没有斜体');
+  eq(r.inlines.filter((x) => x.type === 'math').length, 1, '有公式');
+});
+
+test('数学：两个公式之间的正文不会被强调的「找闭合」吃掉', () => {
+  const r = mathOf('$a*b$ 和 $c*d$ 的乘积').r;
+  eq(r.inlines.filter((x) => x.type === 'italic').length, 0, '没有斜体');
+  eq(r.inlines.filter((x) => x.type === 'math').length, 2, '两个公式都在');
+});
+
+test('数学：强调内部的公式也要识别', () => {
+  const r = mathOf('**粗 $a*b$ 体**').r;
+  eq(r.inlines.filter((x) => x.type === 'bold').length, 1, '有粗体');
+  eq(r.inlines.filter((x) => x.type === 'math').length, 1, '粗体里的公式也识别');
+});
+
+test('数学：链接文字里的公式也要识别', () => {
+  const r = mathOf('[$a+b$](url)').r;
+  eq(r.inlines.filter((x) => x.type === 'link').length, 1, '有链接');
+  eq(r.inlines.filter((x) => x.type === 'math').length, 1, '链接文字里的公式也识别');
+});
+
+test('数学：表格单元格里的公式也要识别', () => {
+  const r = scan('| a | $x$ |\n| --- | --- |\n');
+  eq(r.inlines.filter((x) => x.type === 'math').length, 1, '表格里的公式也识别');
+});
+
+test('数学：块级 $$…$$ 独占一块，tex 与定界符位置都对', () => {
+  const text = '前文\n\n$$\na+b\nc+d\n$$\n\n后文';
+  const r = scan(text);
+  const b = r.blocks.filter((x) => x.type === 'mathBlock');
+  eq(b.length, 1, '有一个块级公式');
+  eq(b[0].tex, 'a+b\nc+d', 'tex 是公式正文（多行）');
+  eq(text.slice(b[0].marker.start, b[0].marker.end), '$$', '开定界符是 $$');
+  eq(text.slice(b[0].closeMarker.start, b[0].closeMarker.end), '$$', '闭定界符是 $$');
+  eq(b[0].texLines.length, 2, '内容行有两行（渲染态要全藏）');
+  eq(b[0].display, true, '是块级公式');
+});
+
+test('数学：块级公式单行写法 $$a+b$$', () => {
+  const r = scan('前文\n\n$$a+b$$\n\n后文');
+  const b = r.blocks.filter((x) => x.type === 'mathBlock');
+  eq(b.length, 1, '有一个块级公式');
+  eq(b[0].tex, 'a+b', 'tex 是公式正文');
+  eq(b[0].texLines.length, 0, '单行块没有内容行');
+});
+
+test('数学：块级公式内部不做行内扫描（公式里的 * 不是斜体）', () => {
+  const r = scan('$$\na*b*c\n$$');
+  eq(r.inlines.filter((x) => x.type === 'italic').length, 0, '没有斜体');
+  eq(r.blocks.filter((x) => x.type === 'mathBlock').length, 1, '有块级公式');
+});
+
+test('数学：块级公式中间不能有空行', () => {
+  const r = scan('$$\na\n\nb\n$$');
+  eq(r.blocks.filter((x) => x.type === 'mathBlock').length, 0, '中间有空行 → 不成块');
+});
+
+test('数学：代码块里的 $ 不是公式', () => {
+  const r = scan('```\n$x$\n```');
+  eq(r.inlines.filter((x) => x.type === 'math').length, 0, '代码块里的不算');
+});
+
 /* ------------------------------------------------------------ 跑一遍 */
 
 let passed = 0;
