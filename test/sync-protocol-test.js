@@ -13,6 +13,9 @@ const {
   isRealTextChange,
   isEmptyContentChange,
   computeMinimalEdit,
+  normalizeEol,
+  fromLf,
+  computeMinimalEditForDocument,
   applyIncrementalChange,
   applyIncrementalChanges,
   createSerialQueue,
@@ -224,6 +227,63 @@ test('串行队列：apply 抛错不会卡死队列', async () => {
   await q.flush();
   ok(q.error() instanceof Error, '错误被记录下来');
   eq(q.hasPending(), false, '出错后队列不卡');
+});
+
+test('串行队列：flush 等到 in-flight 的 apply 真正结束（同步早退也不提前 resolve）', async () => {
+  const applied = [];
+  let finished = 0;
+  const q = createSerialQueue({
+    latency: 60,
+    apply: async (text) => {
+      applied.push(text);
+      /* 模拟 extension.js：cur === newText 时同步早退，不等待 */
+      if (text === 'same') return;
+      finished++;
+    },
+  });
+  q.submit('same');
+  await q.flush();
+  eq(finished, 0, '早退的 apply 不应写入');
+  eq(applied.length, 1, 'apply 被调用一次');
+  eq(q.hasPending(), false, 'flush 后没有待处理的');
+  eq(q.isIdle(), true, 'flush 后真正空闲');
+});
+
+test('串行队列：pending 被新 submit 覆盖后最终仍只保证最新一份', async () => {
+  const applied = [];
+  /** @type {Array<(value?: unknown) => void>} */
+  const releasers = [];
+  const blocker = new Promise((r) => {
+    releasers.push(r);
+  });
+  const q = createSerialQueue({
+    apply: async (text) => {
+      applied.push(text);
+      if (text === 'A') await blocker;
+    },
+  });
+  q.submit('A');
+  await sleep(0);
+  q.submit('AB');
+  q.submit('A');
+  releasers.forEach((fn) => fn());
+  await q.flush();
+  eq(applied[applied.length - 1], 'A', '最终文本是最新提交的 A');
+  ok(applied.length < 3, '等待期间的中间态可被合并');
+  eq(q.hasPending(), false, 'flush 后空闲');
+});
+
+test('CRLF：normalizeEol/fromLf 往返与最小替换', () => {
+  eq(normalizeEol('a\r\nb\r\n'), 'a\nb\n', 'CRLF 归一化到 LF');
+  eq(fromLf('a\nb\n', 2), 'a\r\nb\r\n', 'LF 按 CRLF 还原');
+  const doc = '第一行\r\n第二行\r\n第三行\r\n';
+  const incoming = '第一行\n第二行改\n第三行\n';
+  const edit = computeMinimalEditForDocument(doc, incoming, 2);
+  ok(edit, 'CRLF 文档的一次编辑应产生最小替换');
+  eq(edit.startOffset > 0, true, '替换不应从文首开始（不是整篇替换）');
+  const before = doc.slice(0, edit.startOffset) + edit.text + doc.slice(edit.endOffset);
+  eq(before, '第一行\r\n第二行改\r\n第三行\r\n', '写回后保留 CRLF 且只改目标字符');
+  eq(normalizeEol(before), normalizeEol(incoming), '两端 LF 归一化文本一致');
 });
 
 test('停顿检测：300ms 内的连续改动合并成一批', () => {

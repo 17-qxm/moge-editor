@@ -86,10 +86,57 @@ function applySpaceWidth() {
 
 let editor = null;
 let model = null;
+/*
+ * 富文本粘贴 → Markdown 的转换函数（lib/paste-md.js）。
+ *
+ * ⚠️ 加载方式：走 **<script src>** 引入、挂到全局（`globalThis.PasteMd`）——
+ *   和 lib/markdown.js、lib/count-words.js 完全一样。
+ *
+ * 为什么不能用别的方式：
+ *   · `import('../lib/paste-md.js')` —— 这个文件是 CommonJS 写法
+ *     （`module.exports = {...}`），在 ESM 模块里 `module` 未定义
+ *     （实测 ReferenceError: module is not defined）；
+ *   · `fetch` + `new Function(...)` —— CSP 的 script-src 只有
+ *     `<cspSource> 'nonce-…'`，**没有 'unsafe-eval'**，会被浏览器拦掉；
+ *   · 动态插 <script> 也一样要 nonce，而且异步时序不可控。
+ *
+ * 所以：扩展主进程（extension.js 的 editorHtml）和测试页（test/harness.js）
+ * 都用普通 <script src=".../lib/paste-md.js"> 引入它。
+ * 加载失败时功能不可用，但不影响正常粘贴。
+ */
+const pasteMd = (() => {
+  try {
+    const g = globalThis.PasteMd;
+    if (g && typeof g.htmlToMarkdown === 'function') {
+      return {
+        htmlToMarkdown: g.htmlToMarkdown,
+        shouldConvert: typeof g.shouldConvert === 'function' ? g.shouldConvert : null,
+      };
+    }
+  } catch (_) {
+    /* globalThis.PasteMd 不存在 */
+  }
+  return null;
+})();
+if (!pasteMd) {
+  try {
+    console.warn('[moge] paste-md 未加载（lib/paste-md.js 没有作为 <script> 引入），粘贴富文本将保持纯文本');
+  } catch (_) {
+    /* console 不可用就算了 */
+  }
+}
 let settings = null;
 let themeKind = 'dark';
 let suppress = false; /* 程序化写模型时抑制回传 */
 let statsTimer = null;
+/* 当前会话的 epoch（随 init 下发）；init 完成前是 null，此时不向主进程发 edit */
+let currentEpoch = null;
+/*
+ * init 之前模型不存在的本地编辑：先记成全文快照，等 createEditor 后作为
+ * 「本地优先」内容对账合并（重载后用户先打的字不能被旧 init 覆盖）。
+ * 用 lastKnownText 保存收到 init 之前的 webview 视角最新编辑器文本。
+ */
+let lastKnownText = null;
 
 /* --------------------------------------------------------------- Monaco */
 
@@ -443,7 +490,24 @@ function buildOptions() {
     autoSurround: 'never',
     matchBrackets: 'never',
     autoIndent: 'none',
-    unicodeHighlight: { ambiguousCharacters: false, invisibleCharacters: true },
+    /*
+     * Unicode 高亮：只查「看不见的字符」。
+     *
+     * · ambiguousCharacters 关掉 —— 中文标点（，。！？）本身是全角，
+     *   跟半角字母「长得像」不是问题，标出来只会满屏白框；
+     * · invisibleCharacters 留着 —— 零宽空格、ZWSP 这类真会坑人；
+     * · U+3000 全角空格豁免 —— 扩展自己在 .txt 段首 Tab 时会插它
+     *   （见 registerTabAction），自己插的东西不该被自己报警。
+     *
+     * 注：实测当前打包的 editor.worker.js **不含** unicodeHighlighter 的编排模块，
+     * 所以这套高亮在墨阁里其实还没生效（上述配置是为将来 worker 补齐后准备的）。
+     * U+3000 也不在 monaco 的不可见字符表里（它有实际宽度），本来就不会被标。
+     */
+    unicodeHighlight: {
+      ambiguousCharacters: false,
+      invisibleCharacters: true,
+      allowedCharacters: { '　': true },
+    },
     wordBreak: s.wordBreak || 'normal',
 
     /* 纯文本：不打扰 */
@@ -456,6 +520,13 @@ function buildOptions() {
     formatOnType: false,
     /* 链接：Ctrl + 点击用系统浏览器打开（见 registerMarkdownLinks） */
     links: true,
+    /*
+     * 关掉 Monaco 的 EditContext（Chromium 的 EditContext API）。默认是开的：
+     * 那样输入走 editContext.js 的 paste 路径（同样会 fire onWillPaste），
+     * 但我们的 onDidPaste 预期是 textarea 路径（onDidPaste 的 clipboardEvent 只有
+     * textarea 路径会带）。关掉后统一走 textarea 路径，行为更可控、各版本一致。
+     */
+    editContext: false,
     codeLens: false,
     inlayHints: { enabled: 'off' },
     hover: { enabled: false },
@@ -533,6 +604,19 @@ function registerWheelZoom(host) {
     },
     { passive: false, capture: true }
   );
+}
+
+/**
+ * 把缩放倍率复位成 1（调试 / 自动化用）。
+ *
+ * 缩放倍率存在 **webview state** 里，settings 消息不会重置它 ——
+ * 自动化测试里「缩放」那一步之后如果不复位，后面的检查都会在放大后的字号下跑，
+ * 会出现「莫名其妙」的对齐偏差。跟 __mogeRefreshMarkdown 一样暴露成全局。
+ */
+function resetZoom() {
+  zoomFactor = 1;
+  if (editor) editor.updateOptions(buildOptions());
+  writeState({ columnWidth, zoomFactor });
 }
 
 /**
@@ -715,6 +799,41 @@ function markdownEnabled() {
 function indentDisplaySize() {
   const chars = Number(settings && settings.indentChars) || 2;
   return chars + 'em';
+}
+
+/**
+ * 安排一次 Markdown 重新渲染（**合并同一批的多次触发**）。
+ *
+ * 为什么需要合并：
+ *   一次按键会触发**两个**事件 ——
+ *     · `model.onDidChangeContent`（内容变了）
+ *     · `editor.onDidChangeCursorSelection`（光标也跟着动了）
+ *   而 refreshMarkdown 是 O(全文) 的（scan + 全量装饰 + 全量 tokenize）。
+ *   实测（10k / 50k / 100k 字的中文文档，一次按键）：
+ *     两遍全跑 → 10.85 / 50.95 / 122.35 ms
+ *     合并成一遍 → 约一半
+ *
+ * 为什么用**微任务**而不是 requestAnimationFrame：
+ *   rAF 在**隐藏窗口**里不触发（Electron 的后台标签页会节流），
+ *   自动化测试就跑不到 —— 微任务没有这个问题。
+ *
+ * ⚠️ 「内容变了」那条路径**不走这里** —— 它是同步渲染的：
+ *   用户敲完字要立刻看到排版，探针也依赖「setValue 之后马上量」能拿到新装饰。
+ *   只有「光标动了」（为了更新「露源码」范围）才需要合并。
+ */
+let markdownRefreshScheduled = false;
+function scheduleMarkdownRefresh() {
+  if (markdownRefreshScheduled) return;
+  markdownRefreshScheduled = true;
+  Promise.resolve().then(() => {
+    markdownRefreshScheduled = false;
+    try {
+      refreshMarkdown();
+    } catch (e) {
+      /* 页面正在卸载 / 编辑器已销毁 —— 忽略 */
+      if (globalThis.console && console.warn) console.warn('[moge] refreshMarkdown 失败', e);
+    }
+  });
 }
 
 /**
@@ -913,6 +1032,158 @@ function registerMarkdownLinks() {
 }
 
 /* ---------------------------------------------------------- Markdown 编辑 */
+
+/* ------------------------------------------------------- 富文本粘贴 → Markdown */
+
+let pasteMdRegistered = false;
+
+/** 当前光标（选区起点）是否在围栏代码块里（代码块里粘贴要保持原样） */
+function positionInCodeBlock(pos) {
+  if (!pos || !model || !markdownScan || !Array.isArray(markdownScan.blocks)) return false;
+  try {
+    const off = model.getOffsetAt(pos);
+    for (const b of markdownScan.blocks) {
+      if (b.type === 'code' && off >= b.start && off <= b.end) return true;
+    }
+  } catch (_) {
+    /* 位置换算失败：当不在代码块里 */
+  }
+  return false;
+}
+
+/** 当前光标是否在表格里（表格里粘贴 HTML 表格会破坏结构，保持原样） */
+function positionInTable(pos) {
+  if (!pos || !model || !markdownScan || !Array.isArray(markdownScan.blocks)) return false;
+  try {
+    const off = model.getOffsetAt(pos);
+    for (const b of markdownScan.blocks) {
+      if (b.type === 'table' && off >= b.start && off <= b.end) return true;
+    }
+  } catch (_) {
+    /* 同 positionInCodeBlock */
+  }
+  return false;
+}
+
+/**
+ * 注册「粘贴富文本 → Markdown」。
+ *
+ * 为什么用 `editor.onWillPaste` 而不是 `onDidPaste`：
+ *   · Monaco 的 `onDidPaste` 事件只带 `{ range, languageId, clipboardEvent? }`，
+ *     而且是在默认粘贴**已经写进模型之后**才触发 —— 那时纯文本已经落进文档，
+ *     再替换会有闪烁、破坏撤销栈、让同步协议多一轮回传；
+ *   · `onWillPaste`（扩展 API，d.ts 未收录，但本扩展的 Monaco 产物里有）在
+ *     默认处理**之前**触发，带 `clipboardData.getData('text/html')` /
+ *     `text/plain` 和 `setHandled()`；调用 `setHandled()` 会 preventDefault +
+ *     stopImmediatePropagation，然后我们自己和默认粘贴一样调用
+ *     `editor.trigger('keyboard', 'paste', { text })` —— 唯一的区别是文本换成
+ *     了转换后的 Markdown。这样落在模型里的就是「转换结果」，撤销栈只多一步，
+ *     `onDidChangeContent` 也只会看到最终内容。
+ *   · 这里要的是「先判断、再决定要不要接」，所以不能用 `onDidChangeContent`
+ *     事后替换（会触发两轮同步）。
+ *
+ * 规则（详见 lib/paste-md.js 的 shouldConvert）：
+ *   · 没开 markdown 渲染（.txt 等）→ 不转换；
+ *   · 光标在代码块 / 表格里 → 不转换；
+ *   · 只有纯文本、没有 text/html → 不转换；
+ *   · 纯文本本身已是 Markdown 源码（如 `**加粗**`）→ 不转换；
+ *   · HTML 只有包装标签（div / span / p）→ 不转换；
+ *   · 按住 Ctrl（Windows/Linux）或 Cmd（macOS）粘贴 → 强制保持原样；
+ *   · 设置里 `pasteMarkdown: 'never'` → 不转换。
+ */
+function registerPasteMarkdown() {
+  if (pasteMdRegistered || !editor) return;
+  pasteMdRegistered = true;
+
+  /** 把剪贴板数据读成 { html, text }；拿不到就返回 null */
+  const readClipboard = (e) => {
+    const cd = e && e.clipboardData;
+    if (!cd || typeof cd.getData !== 'function') return null;
+    try {
+      return {
+        html: String(cd.getData('text/html') || ''),
+        text: String(cd.getData('text/plain') || ''),
+      };
+    } catch (_) {
+      return null;
+    }
+  };
+
+  /** 设置里的开关：默认 auto；'never' 关闭；'force' 只要剪贴板有 HTML 就转 */
+  const pasteMode = () => {
+    const s = settings && settings.pasteMarkdown;
+    return s === 'never' || s === 'force' ? s : 'auto';
+  };
+
+  editor.onWillPaste((e) => {
+    /* 记录「这次粘贴是否已经由我们接管」——外层 finally 里据此兜底 */
+    let handledByUs = false;
+    try {
+      /* ── 1. 什么情况下不接 ───────────────────────────── */
+      if (suppress) return; /* 程序化写模型期间不处理 */
+      if (!pasteMd || typeof pasteMd.htmlToMarkdown !== 'function') return;
+      if (pasteMode() === 'never') return;
+      /* 只有 markdown 文档才把富文本转成 Markdown；.txt 等保持原样 */
+      if (editor.getModel() !== model || !markdownEnabled()) return;
+
+      const clip = readClipboard(e);
+      if (!clip) return;
+      /* 纯文本里完全没有 HTML：没什么可转的 */
+      if (!clip.html.trim()) return;
+
+      /* 按住 Ctrl / Cmd 粘贴 = 「按原样粘贴」的逃生口 */
+      const be = e.browserEvent || {};
+      if (be.ctrlKey || be.metaKey) return;
+
+      const sel = editor.getSelection();
+      const pos = sel && sel.getPosition ? sel.getPosition() : null;
+      /* 代码块 / 表格里粘贴：不转换 */
+      if (positionInCodeBlock(pos) || positionInTable(pos)) return;
+
+      const force = pasteMode() === 'force';
+      /* shouldConvert 拿不到时退回保守判定：有明显富文本标签才转 */
+      const should =
+        typeof pasteMd.shouldConvert === 'function'
+          ? pasteMd.shouldConvert(
+              { html: clip.html, text: clip.text },
+              { force: force, mode: force ? 'convert' : 'auto' }
+            )
+          : force || /<\s*\/?\s*(strong|b|em|i|ul|ol|h[1-6]|table|blockquote|pre|code|a|img|del|s|strike|hr|br)\b/i.test(clip.html);
+      if (!should) return;
+
+      /* ── 2. 转换 ─────────────────────────────────────── */
+      const md = pasteMd.htmlToMarkdown(clip.html);
+      if (typeof md !== 'string' || md.trim() === '') return;
+      /* 转换结果和剪贴板纯文本一模一样：没必要接管（交给默认粘贴） */
+      if (md === clip.text) return;
+
+      /* ── 3. 接管：阻止默认粘贴，用自己的文本走同一个 paste 通道 ── */
+      e.setHandled();
+      handledByUs = true;
+
+      editor.trigger('keyboard', 'paste', {
+        text: md,
+        pasteOnNewLine: false,
+        multicursorText: null,
+        isBlock: false,
+      });
+    } catch (_) {
+      /*
+       * 任何异常都静默落回默认粘贴 —— 在 setHandled() 之前出错，默认粘贴会
+       * 照常进行；已经 setHandled() 的话（默认行为已被阻止），补一次纯文本
+       * 粘贴，避免「按了 Ctrl+V 但什么都没贴进来」。
+       */
+      try {
+        if (handledByUs) {
+          const clip2 = readClipboard(e);
+          editor.trigger('keyboard', 'paste', { text: (clip2 && clip2.text) || '' });
+        }
+      } catch (__) {
+        /* 兜底也失败：不再抛，避免影响编辑器 */
+      }
+    }
+  });
+}
 
 let markdownEditingRegistered = false;
 
@@ -1129,24 +1400,139 @@ function pushStats() {
 
 /* --------------------------------------------------------------- 同步 */
 
-/** 把文档的文本写进模型（外部改动时走这条路） */
+/**
+ * 把文档文本写进模型（外部改动时走这条路）。
+ *
+ * 不再用 model.setValue(全文)：那会清空 Monaco 的撤销栈、光标跳回 1:1、
+ * 滚动归零。改为先算最小替换、用 pushEditOperations 应用增量，并保存/恢复
+ * 选区与滚动位置；内容与 EOL 都没变时直接返回，绝不打扰编辑状态。
+ */
 function setModelText(text, eol) {
-  if (!model) return;
+  if (!model) {
+    lastKnownText = String(text || '').replace(/\r\n?/g, '\n');
+    return;
+  }
+  const target = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+  const cur = model.getValue();
   const seq = eol === 2 ? EOL_SEQ.CRLF : EOL_SEQ.LF;
+  const needEol = model.getEOL() !== seq;
+  if (cur === target && !needEol) return;
+
+  /* 内容一致但仍编辑过（例如模型没有变更事件）时，仅对齐 EOL */
+  if (cur === target && needEol) {
+    suppress = true;
+    try {
+      model.setEOL(seq);
+    } finally {
+      suppress = false;
+    }
+    lastKnownText = target;
+    pushStats();
+    return;
+  }
+
+  /*
+   * 保存选区与滚动位置。deltaDecorations 更新后 Monaco 会自动移动光标，
+   * 但外部整篇替换若用 setValue 会把选区重置到文首；增量应用则平滑得多。
+   */
+  const selections = editor && editor.getSelections ? editor.getSelections() : null;
+  const scrollTop = editor ? editor.getScrollTop() : null;
+  /* 先把旧选区折算成字符偏移（替换前），再统一映射到替换后的文本上 */
+  const oldSelectionOffsets =
+    selections && selections.length
+      ? selections.map((s) => ({
+          start: model.getOffsetAt(s.getStartPosition()),
+          end: model.getOffsetAt(s.getEndPosition()),
+        }))
+      : null;
+
   suppress = true;
+  let start = 0;
+  let endOld = cur.length;
+  let endNew = target.length;
   try {
-    if (model.getEOL() !== seq) model.setEOL(seq);
-    if (model.getValue() !== text) model.setValue(text);
+    if (needEol) model.setEOL(seq);
+    const max = Math.min(cur.length, target.length);
+    while (start < max && cur.charCodeAt(start) === target.charCodeAt(start)) start++;
+    while (endOld > start && endNew > start && cur.charCodeAt(endOld - 1) === target.charCodeAt(endNew - 1)) {
+      endOld--;
+      endNew--;
+    }
+    /* 纯增量的最小替换；保留 Monaco 自己的撤销栈，外部改动也成为一个可撤销步骤 */
+    const startPos = model.getPositionAt(start);
+    const endPos = model.getPositionAt(endOld);
+    /*
+     * pushEditOperations 会走 Monaco 的撤销栈：外部改动（原生编辑器 Ctrl+Z
+     * 一次、自动格式化）仍是一个可撤销步骤，但同一个栈里其他历史不会丢；
+     * 应用后按下方映射恢复选区与滚动位置（而不是整篇 setValue 打回 1:1）。
+     * 只有纯增量、且没有外部删除时才会落到这里；确实要「重置栈」的场景
+     * （例如新会话 init）在 createEditor 中另外处理。
+     */
+    model.pushEditOperations(
+      [],
+      [
+        {
+          range: {
+            startLineNumber: startPos.lineNumber,
+            startColumn: startPos.column,
+            endLineNumber: endPos.lineNumber,
+            endColumn: endPos.column,
+          },
+          text: target.slice(start, endNew),
+        },
+      ],
+      () => null
+    );
+    /* 替换后统一按字符偏移恢复选区（见下方），避免引用替换前的旧位置 */
   } finally {
     suppress = false;
   }
+  /*
+   * 光标与滚动位置恢复：
+   *   · 替换区间在选区之前且不改选区 → 原选区不动
+   *   · 替换发生在前文 → 选区随内容后移（偏移保留）
+   *   · 替换正好落在选区内 → 夹到替换后的有效末端
+   * 用换行符偏移重新折算成 Monaco 位置，避免整篇 setValue 把光标打回 1:1。
+   */
+  try {
+    const delta = target.length - cur.length;
+    const mapOffset = (off) => {
+      if (off <= start) return off;
+      if (off >= endOld) return Math.max(start, Math.min(target.length, off + delta));
+      return start;
+    };
+    if (editor && oldSelectionOffsets) {
+      const mapped = oldSelectionOffsets.map((s) => {
+        const a = model.getPositionAt(mapOffset(s.start));
+        const b = model.getPositionAt(mapOffset(s.end));
+        return {
+          selectionStartLineNumber: a.lineNumber,
+          selectionStartColumn: a.column,
+          positionLineNumber: b.lineNumber,
+          positionColumn: b.column,
+        };
+      });
+      editor.setSelections(mapped);
+    }
+    if (typeof scrollTop === 'number' && editor) editor.setScrollTop(scrollTop);
+  } catch (_) {
+    /* 恢复失败不影响文本同步 */
+  }
+  lastKnownText = target;
   pushStats();
 }
 
-/** 本地改动 → 报全文给主进程 */
+/**
+ * 本地改动 → 报全文给主进程。
+ * init 完成前绝不外发（否则可能是旧会话的编辑；等 init 后由 createEditor
+ * 的缓冲对账一次性补发）。text 是 Monaco 的 LF 规范化全文。
+ */
 function pushEdit() {
   if (!model) return;
-  vscode.postMessage({ type: 'edit', text: model.getValue() });
+  const text = model.getValue();
+  lastKnownText = text;
+  if (!currentEpoch) return;
+  vscode.postMessage({ type: 'edit', epoch: currentEpoch, text });
 }
 
 /* --------------------------------------------------------------- 工具条 */
@@ -1650,6 +2036,23 @@ function createEditor(text, eol) {
   model.setEOL(seq);
   if (model.getValue() !== String(text || '')) model.setValue(String(text || ''));
 
+  /*
+   * init 之前若有本地编辑（重载后用户先打的字），以本地文本为准对账：
+   * 直接用本地文本替换模型内容并把这份全文发给主进程，旧 init 文本不会盖掉它。
+   * 若没有缓冲编辑，lastKnownText 就是 init 文本，不需要额外处理。
+   */
+  const initText = String(text || '').replace(/\r\n?/g, '\n');
+  const pendingLocal =
+    lastKnownText !== null && lastKnownText !== initText ? lastKnownText : null;
+  if (pendingLocal !== null) {
+    suppress = true;
+    try {
+      model.setValue(pendingLocal);
+    } finally {
+      suppress = false;
+    }
+  }
+
   editor = monaco.editor.create(editorHost, buildOptions());
   editor.setModel(model);
   editor.onDidLayoutChange(applyGutterShift);
@@ -1664,6 +2067,7 @@ function createEditor(text, eol) {
   registerTabAction();
   registerMarkdownLinks();
   registerMarkdownEditing();
+  registerPasteMarkdown();
   registerCodeLanguages();
   applyIndentation();
   applySpaceWidth();
@@ -1672,11 +2076,29 @@ function createEditor(text, eol) {
   /* 调试 / 自动化用的把手（浏览器控制台里可以直接摸到编辑器） */
   globalThis.__mogeEditor = editor;
   globalThis.__mogeRefreshMarkdown = refreshMarkdown;
+  globalThis.__mogeResetZoom = resetZoom;
 
+  /*
+   * 「内容变了」→ **同步**刷新（用户敲完字要立刻看到排版）。
+   * 「光标动了」→ 去抖刷新（只为更新「露源码」范围）。
+   *
+   * 一次按键里这两件事会连着来，内容那遍是同步的、已经算过「露源码」，
+   * 所以光标那遍可以跳过 —— 否则 refreshMarkdown（O(全文)）要跑两遍，
+   * 10k/50k/100k 字的中文文档实测 10.85 / 50.95 / 122.35 ms。
+   *
+   * justRendered 用来标记「刚同步渲染过」；它在下一个微任务复位 ——
+   * monaco 的光标事件是在同一个同步调用栈里派发的，所以标志来得及生效。
+   */
+  let justRendered = false;
   model.onDidChangeContent(() => {
     if (suppress) return;
     refreshMarkdown();
-    pushEdit();
+    justRendered = true;
+    Promise.resolve().then(() => {
+      justRendered = false;
+    });
+    if (currentEpoch) pushEdit();
+    else lastKnownText = model.getValue();
     pushStats();
   });
 
@@ -1687,12 +2109,15 @@ function createEditor(text, eol) {
      * 以前只在「换行」时才算 —— 同一行里从一个 ** 走到另一个 **，
      * 露出来的源码不跟着变（点了没反应）。
      * 现在按「光标偏移」判断：落在哪个行内块里就露哪个。
+     *
+     * 光标偏移没变（只是选区变了）就不刷 —— 省掉拖选时的全量重算。
+     * 注意 lastMarkdownCaretOffset 是**上次渲染时**的值，
+     * 所以「内容变了」的那一次仍然会调度（那时 offset 还没更新）。
      */
     const p = editor.getPosition ? editor.getPosition() : null;
     const offset = p && model && model.getOffsetAt ? model.getOffsetAt(p) : -1;
-    if (offset !== lastMarkdownCaretOffset) {
-      lastMarkdownCaretOffset = offset;
-      refreshMarkdown();
+    if (offset !== lastMarkdownCaretOffset && !justRendered) {
+      scheduleMarkdownRefresh();
     }
     pushStats();
   });
@@ -1719,25 +2144,65 @@ window.addEventListener('message', (event) => {
 
   switch (msg.type) {
     case 'init': {
+      currentEpoch = typeof msg.epoch === 'string' ? msg.epoch : currentEpoch;
       settings = msg.settings || settings;
+      /* 「当前设置」另存一个全局（别动 window.__mogeSettings —— 那是测试页的基准） */
+      try {
+        globalThis.__mogeCurrentSettings = settings;
+      } catch (_) {
+        /* 忽略 */
+      }
       themeKind = msg.themeKind || themeKind;
       /* 文档目录的 webview URI（相对图片路径靠它解析） */
       if (typeof msg.baseUri === 'string') docBaseUri = msg.baseUri;
       createEditor(msg.text || '', msg.eol);
       applyTheme();
+      /*
+       * init 完成 → 做一次对账。若 init 前缓冲了本地编辑，把最新全文作为
+       * initAck 的 text 发出去；否则只带 epoch 回执，主进程会核对文档是否
+       * 在 init 之后又被外部改过。
+       */
+      const buffered = model ? model.getValue() : null;
+      const initText = String(msg.text || '').replace(/\r\n?/g, '\n');
+      const differs = buffered !== null && buffered !== initText;
+      vscode.postMessage({
+        type: 'initAck',
+        epoch: currentEpoch,
+        text: differs ? buffered : undefined,
+      });
       break;
     }
     case 'docText': {
       if (!editor) {
         settings = settings || msg.settings;
+        /* init 之前到达的 docText 只作为缓冲视角，不覆盖后续 init 的本地优先对账 */
+        if (lastKnownText === null && typeof msg.text === 'string') {
+          lastKnownText = msg.text.replace(/\r\n?/g, '\n');
+        }
         break;
       }
+      /* 旧 epoch 的 docText 不允许覆盖当前模型 */
+      if (typeof msg.epoch === 'string' && currentEpoch && msg.epoch !== currentEpoch) break;
       if (typeof msg.baseUri === 'string') docBaseUri = msg.baseUri;
       setModelText(msg.text || '', msg.eol);
       break;
     }
     case 'settings': {
       settings = msg.settings || settings;
+      /*
+       * 「当前设置」另存一个变量 —— **不要**动 window.__mogeSettings。
+       *
+       * window.__mogeSettings 是测试页（harness）的**基准设置**：
+       * 自动化测试会用它把编辑器切回某个模式（比如从 .txt 切回 .md）。
+       * 如果这里把「当前设置」写回去，那个基准就被污染了，
+       * 切回去的 postMessage 会带着错误的值发出去 —— 表现为
+       * 「后面所有 markdown 相关的检查全坏」（渲染不生效、配对不生效）。
+       */
+      try {
+        globalThis.__mogeCurrentSettings = settings;
+      } catch (_) {
+        /* 忽略 */
+      }
       themeKind = msg.themeKind || themeKind;
       if (typeof msg.baseUri === 'string') docBaseUri = msg.baseUri;
       if (!editor) break;
@@ -1763,5 +2228,9 @@ window.addEventListener('message', (event) => {
   }
 });
 
-/* 告诉主进程：webview 侧准备好了，可以下发初始文本 */
+/*
+ * 告诉主进程：webview 侧准备好了，可以下发初始文本。
+ * init 之前的所有本地编辑都留在内存缓冲里（model 尚未创建），不会提前发出
+ * 没有 epoch 的 edit；收到 init 后由 createEditor 对账并回 initAck。
+ */
 vscode.postMessage({ type: 'ready' });

@@ -477,8 +477,9 @@ test('webview 改动 → 文档被更新，且只改差异部分', async () => {
   const provider = registeredCustomEditors[0].provider;
   await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
   panel.receive({ type: 'ready' });
+  const init = panel.posted.find((m) => m.type === 'init');
 
-  await panel.receive({ type: 'edit', text: '你好世\n' });
+  await panel.receive({ type: 'edit', epoch: init.epoch, text: '你好世\n' });
   await new Promise((r) => setTimeout(r, 10));
 
   assert.strictEqual(doc.getText(), '你好世\n', '文档内容应与 webview 一致');
@@ -491,9 +492,10 @@ test('自己的写入不会被当成外部改动推回去（不回环）', async
   const provider = registeredCustomEditors[0].provider;
   await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
   panel.receive({ type: 'ready' });
+  const init = panel.posted.find((m) => m.type === 'init');
   const before = panel.posted.length;
 
-  await panel.receive({ type: 'edit', text: 'abcd\n' });
+  await panel.receive({ type: 'edit', epoch: init.epoch, text: 'abcd\n' });
   await new Promise((r) => setTimeout(r, 10));
 
   const after = panel.posted.slice(before).filter((m) => m.type === 'docText');
@@ -558,13 +560,14 @@ test('连续输入时写入是串行的（慢往返下也不丢字）', async ()
   const provider = registeredCustomEditors[0].provider;
   await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
   panel.receive({ type: 'ready' });
+  const init = panel.posted.find((m) => m.type === 'init');
 
   vscodeStub.__applyDelay = 200;
   vscodeStub.__applyCalls = [];
   try {
     /* 连着敲 5 下，不等前一次写完 */
     for (let i = 1; i <= 5; i++) {
-      panel.receive({ type: 'edit', text: '字'.repeat(i) });
+      panel.receive({ type: 'edit', epoch: init.epoch, text: '字'.repeat(i) });
       await new Promise((r) => setTimeout(r, 20));
     }
     await new Promise((r) => setTimeout(r, 600));
@@ -594,10 +597,11 @@ test('保存前会把待写入的内容刷进文档（最后几个字不丢）',
   const provider = registeredCustomEditors[0].provider;
   await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
   panel.receive({ type: 'ready' });
+  const init = panel.posted.find((m) => m.type === 'init');
 
   vscodeStub.__applyDelay = 200;
   try {
-    panel.receive({ type: 'edit', text: '最后几个字' });
+    panel.receive({ type: 'edit', epoch: init.epoch, text: '最后几个字' });
     await new Promise((r) => setTimeout(r, 30));
     /* 还没落盘（往返要 200ms） */
     assert.notStrictEqual(doc.text, '最后几个字', '这时候应该还没写进去（前提成立）');
@@ -771,6 +775,120 @@ test('字数统计口径：汉字逐字 + 英文按词', () => {
   assert.ok(s.words > 0);
   assert.strictEqual(s.paragraphs, 2);
   assert.strictEqual(s.lines, 3);
+});
+
+test('CRLF 文档 + 一次编辑 → 产生最小替换，并保持 CRLF', async () => {
+  const doc = new FakeDocument(path.join(EXT, 'crlf.txt'), '第一行\r\n第二行\r\n第三行\r\n', 2);
+  docs.set(doc.fsPath, doc);
+  const panel = makePanel();
+  const provider = registeredCustomEditors[0].provider;
+  await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
+  panel.receive({ type: 'ready' });
+  const init = panel.posted.find((m) => m.type === 'init');
+  assert.strictEqual(init.text, '第一行\n第二行\n第三行\n', 'init 文本按 LF 下发');
+
+  vscodeStub.__applyCalls = [];
+  await panel.receive({ type: 'edit', epoch: init.epoch, text: '第一行\n第二行改\n第三行\n' });
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.strictEqual(vscodeStub.__applyCalls.length, 1, '产生一次 applyEdit');
+  const call = vscodeStub.__applyCalls[0];
+  assert.ok(call.start > 0 && call.end - call.start <= 2, '只替换目标字符，不能整篇替换：' + JSON.stringify(call));
+  assert.ok(!call.text.includes('\n'), '替换文本不应带换行符');
+  assert.strictEqual(doc.text, '第一行\r\n第二行改\r\n第三行\r\n', '文档保留 CRLF，只改目标');
+});
+
+test('epoch 门禁：旧会话的 edit 被丢弃，initAck 携带缓冲的本地编辑对账', async () => {
+  const doc = new FakeDocument(path.join(EXT, 'epoch.txt'), '原文\n');
+  docs.set(doc.fsPath, doc);
+  const panel = makePanel();
+  const provider = registeredCustomEditors[0].provider;
+  await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
+  panel.receive({ type: 'ready' });
+  const first = panel.posted.filter((m) => m.type === 'init').pop();
+  assert.ok(first && first.epoch, 'init 应带 epoch');
+
+  /* 旧 epoch 的迟到 edit 不能写入 */
+  panel.receive({ type: 'edit', epoch: 'old-epoch', text: '旧脚本的迟到文本' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.strictEqual(doc.text, '原文\n', '旧 epoch 的 edit 被丢弃');
+
+  /* 重载：再次 ready，再收到 init；新 webview 在 init 前缓冲了本地编辑 */
+  panel.receive({ type: 'ready' });
+  const second = panel.posted.filter((m) => m.type === 'init').pop();
+  assert.ok(second && second.epoch, '第二次 init 也应带 epoch');
+  panel.receive({ type: 'initAck', epoch: second.epoch, text: '本地先打的字\n' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.strictEqual(doc.text, '本地先打的字\n', 'initAck 的本地编辑应覆盖/对账进文档');
+
+  /* 对账：init 后文档被外部改，会重新推全文 */
+  const before = panel.posted.length;
+  doc.text = '外部改动\n';
+  for (const fn of listeners.docChange) {
+    fn({ document: doc, contentChanges: [{ text: '外部改动\n', rangeOffset: 0, rangeLength: 0 }] });
+  }
+  const pushed = panel.posted.slice(before).filter((m) => m.type === 'docText');
+  assert.strictEqual(pushed.length, 1, '外部改动应推一次 docText');
+  assert.strictEqual(pushed[0].text, '外部改动\n');
+  assert.strictEqual(pushed[0].epoch, second.epoch, 'docText 带当前 epoch');
+
+  /* initAck 不带 text 时，若与 lastSentText 不一致会补推一次 */
+  panel.receive({ type: 'ready' });
+  const third = panel.posted.filter((m) => m.type === 'init').pop();
+  const beforeAck = panel.posted.length;
+  doc.text = 'init 之后的外部改动\n';
+  panel.receive({ type: 'initAck', epoch: third.epoch });
+  await new Promise((r) => setTimeout(r, 10));
+  const afterAck = panel.posted.slice(beforeAck).filter((m) => m.type === 'docText');
+  assert.strictEqual(afterAck.length, 1, 'initAck 对账发现文档变了应补推 docText');
+  assert.strictEqual(afterAck[0].text, 'init 之后的外部改动\n');
+});
+
+test('flush 在同步早退 + 撤销后重打时不会卡死或丢最终文本（慢往返）', async () => {
+  const doc = new FakeDocument(path.join(EXT, 'abort.txt'), '');
+  docs.set(doc.fsPath, doc);
+  const panel = makePanel();
+  const provider = registeredCustomEditors[0].provider;
+  await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
+  panel.receive({ type: 'ready' });
+  const init = panel.posted.find((m) => m.type === 'init');
+
+  vscodeStub.__applyDelay = 120;
+  try {
+    /* A → B → A：第一次在飞，第二次排队，第三次也排队并覆盖前一个排队项 */
+    panel.receive({ type: 'edit', epoch: init.epoch, text: 'A' });
+    await new Promise((r) => setTimeout(r, 20));
+    panel.receive({ type: 'edit', epoch: init.epoch, text: 'AB' });
+    panel.receive({ type: 'edit', epoch: init.epoch, text: 'A' });
+
+    const waits = listeners.willSave.map((fn) => fn({ document: doc }));
+    const timeout = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('flush 超时（可能卡在已早退的 in-flight）')), 800)
+    );
+    await Promise.race([Promise.all(waits), timeout]);
+    assert.strictEqual(doc.text, 'A', 'flush 结束后文档应为最终文本 A');
+  } finally {
+    vscodeStub.__applyDelay = 0;
+  }
+});
+
+test('输入后回退 AB → A：最终文档是最新提交 A（中间态可被合并）', async () => {
+  const doc = new FakeDocument(path.join(EXT, 'undo.txt'), '');
+  docs.set(doc.fsPath, doc);
+  const panel = makePanel();
+  const provider = registeredCustomEditors[0].provider;
+  await provider.resolveCustomTextEditor(doc, panel, { isCancellationRequested: false });
+  panel.receive({ type: 'ready' });
+  const init = panel.posted.find((m) => m.type === 'init');
+  vscodeStub.__applyDelay = 60;
+  try {
+    panel.receive({ type: 'edit', epoch: init.epoch, text: 'AB' });
+    panel.receive({ type: 'edit', epoch: init.epoch, text: 'A' });
+    await new Promise((r) => setTimeout(r, 180));
+    assert.strictEqual(doc.text, 'A', '最终文本必须是最后提交的 A，不能停在被覆盖的 AB');
+  } finally {
+    vscodeStub.__applyDelay = 0;
+  }
 });
 
 /* --------------------------------------------------------------- 跑一遍 */

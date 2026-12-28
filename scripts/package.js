@@ -157,6 +157,25 @@ function main() {
     });
   }
 
+  /* KaTeX 的许可文件：media/vendor/katex/ 里的运行时是随仓库提交的，
+     LICENSE（KaTeX 代码 MIT）与 ThirdPartyNotices.txt（字体 SIL OFL 1.1）
+     都跟着 media/ 递归被收进包里；这里再显式确认一遍，防止有人清理 vendor
+     目录时把许可声明一起清掉。 */
+  const KATEX_LICENSES = ['LICENSE', 'ThirdPartyNotices.txt'];
+  for (const name of KATEX_LICENSES) {
+    const full = path.join(ROOT, 'media', 'vendor', 'katex', name);
+    if (!fs.existsSync(full)) {
+      console.error(`✗ 缺少 media/vendor/katex/${name}（KaTeX 许可声明）`);
+      process.exit(1);
+    }
+    if (!files.some((f) => f.name === 'extension/media/vendor/katex/' + name)) {
+      files.push({
+        name: 'extension/media/vendor/katex/' + name,
+        data: fs.readFileSync(full),
+      });
+    }
+  }
+
   /* 清单 */
   const manifest = `<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
@@ -192,9 +211,17 @@ function main() {
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="json" ContentType="application/json" />
   <Default Extension="js" ContentType="application/javascript" />
+  <Default Extension="mjs" ContentType="application/javascript" />
+  <Default Extension="css" ContentType="text/css" />
+  <Default Extension="map" ContentType="application/json" />
   <Default Extension="md" ContentType="text/markdown" />
   <Default Extension="txt" ContentType="text/plain" />
-  <Default Extension="" ContentType="application/octet-stream" />
+  <Default Extension="svg" ContentType="image/svg+xml" />
+  <Default Extension="png" ContentType="image/png" />
+  <Default Extension="woff2" ContentType="font/woff2" />
+  <Default Extension="woff" ContentType="font/woff" />
+  <Default Extension="ttf" ContentType="font/ttf" />
+  <Default Extension="html" ContentType="text/html" />
   <Default Extension="LICENSE" ContentType="text/plain" />
   <Default Extension="vsixmanifest" ContentType="text/xml" />
 </Types>

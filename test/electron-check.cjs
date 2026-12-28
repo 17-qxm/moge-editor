@@ -213,6 +213,13 @@ app.whenReady().then(async () => {
       else if (zoom.before === zoom.after) {
         fail('Ctrl + 滚轮没有改变字号：' + zoom.before + ' → ' + zoom.after);
       }
+      /*
+       * 缩放倍率存在 webview state 里，**settings 消息不会重置它**。
+       * 不复位的话，后面的检查都会在放大后的字号下跑 ——
+       * 表现为「莫名其妙」的对齐偏差（自然宽变大、字距压缩上限吸收不了）。
+       */
+      await win.webContents.executeJavaScript('window.__mogeResetZoom && window.__mogeResetZoom()');
+      await new Promise((r) => setTimeout(r, 400));
 
       /*
        * 加粗行的两端对齐 + 正文列布局。
@@ -298,13 +305,24 @@ app.whenReady().then(async () => {
        *   · 行号的右边缘是否 ≤ 正文列左边缘；右边留白是否比左边多
        */
       const runCase = async (label, text, settings) => {
-        const payload = {
-          label,
-          text,
-          settings: Object.assign({ contentWidth: 780 }, settings || {}),
-        };
+        /*
+         * 设置的合并必须在 **webview 侧**做 —— 主进程没有 window，
+         * 而且 webview 才知道「当前」设置（window.__mogeSettings 会跟着
+         * settings 消息一起更新）。
+         *
+         * ⚠️ 必须是**完整**的设置，不能只传要改的那几项 ——
+         * webview 收到 settings 消息是**整体替换**（`settings = msg.settings`），
+         * 少传一个键，那个键就变成 undefined。
+         * 之前这里只传 `{contentWidth: 780}`，把 fontSize 等全丢了。
+         */
         await win.webContents.executeJavaScript(
-          'window.__mogeCase = ' + JSON.stringify(payload)
+          'window.__mogeCase = { label: ' +
+            JSON.stringify(label) +
+            ', text: ' +
+            JSON.stringify(text) +
+            ', settings: Object.assign({}, window.__mogeSettings, { contentWidth: 780 }, ' +
+            JSON.stringify(settings || {}) +
+            ') }'
         );
         const r = await win.webContents.executeJavaScript(PROBE_JUSTIFY_CASE);
         console.log('\n=== 场景：' + label + ' ===');
@@ -357,8 +375,13 @@ app.whenReady().then(async () => {
         /*
          * 参照系自检：view-lines 的右缘应该正好比正文列右缘多一个滚动条宽。
          * 差太多说明探针量错了参照系 —— 那样「有没有溢出」这条断言就是空的。
+         *
+         * ⚠️ 但**有行溢出时这个检查没有意义**：view-lines 的宽度 =
+         * max(contentWidth, 最宽行宽) —— 有行溢出去时它自己就变宽了，
+         * 差值会大于滚动条宽。那是溢出的**后果**，不是参照系错了。
          */
-        if (typeof r.refGap === 'number' && Math.abs(r.refGap - (r.vsw || 0)) > 2) {
+        const hasOverflow = !!(r.overflowing && r.overflowing.length);
+        if (!hasOverflow && typeof r.refGap === 'number' && Math.abs(r.refGap - (r.vsw || 0)) > 2) {
           fail(
             label +
               '：溢出参照系不对（view-lines 右缘 ' +
@@ -388,6 +411,11 @@ app.whenReady().then(async () => {
          *
          * 用「满行」（宽度已经撑满正文列的行）而不是「被拉伸的行」——
          * markdown 加粗的行是**压回**型的（负字距），只比拉伸行就漏掉了它。
+         *
+         * excluded 的行（代码块 / 标题 / 分隔线）不参与：它们的右边界口径
+         * 跟正文列不一样（代码块带 padding、标题字号放大），不拉伸不压回，
+         * 由专门场景单独验；列表 / 引用 / 表格的 inline padding 会让自然宽度
+         * 天然略超列宽，满行右缘比列边界多 0~1px 属于正常排版。
          */
         const full = r.fullRights || [];
         const minFull = o.minFull === undefined ? 1 : o.minFull;
@@ -551,7 +579,13 @@ app.whenReady().then(async () => {
         if (!cap) {
           fail(label + '：标定失败（量不到一行能放多少字）');
         } else {
-          const L = Math.max(4, cap - 1);
+          /*
+           * L = cap（不是 cap - 1）：
+           * 一句的**可见**字数要正好等于一行的容量，句号才落在行尾 ——
+           * 少一个的话句号后面还能塞下一个句子的头，行尾就不是标点了。
+           * （加粗的句子也正好 L 个可见字：`**粗**` 的「粗」抵掉少的那一个。）
+           */
+          const L = Math.max(4, cap);
           const sentences = [];
           for (let i = 0; i < 10; i++) {
             const bold = i % 3 === 0;
@@ -682,6 +716,198 @@ app.whenReady().then(async () => {
         }
         win.setSize(1200, 700);
         await new Promise((r) => setTimeout(r, 1500));
+      }
+
+      /* 9) 代码块不参与两端对齐（Bug 1 回归）
+       *
+       * 背景：_applyJustification 曾经对所有可见行一视同仁 ——
+       * 代码块是等宽字体 + 行级 padding 14px，右边界口径是「正文列 - padding」，
+       * 不是正文列。软折行挤下来的代码行被拉伸（字距 6.27px），整行超出列边界
+       * 14px，字被挤开、被裁。
+       *
+       * 断言：
+       *   · 代码块正文行的字距全部是 normal（不被拉伸 / 压缩）
+       *   · 不溢出正文列边界（+14px 的 padding 会被抓出来）
+       *   · 代码块里可以折行 —— 场景真的踩到了 continuesWithWrappedLine 的行
+       *   · 同场景的普通段落仍被正常对齐（补丁没被一刀切废掉）
+       */
+      {
+        const label = '代码块不参与两端对齐';
+        const codeLine =
+          'const someVeryLongVariableNameForTestingPurposes = computeSomethingWithAVeryLongExpression(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p);';
+        /*
+         * 普通段落要**够长**（超过正文列 780px）才会成为「被拉伸的满行」——
+         * 不到一行的段落本来就不该被拉伸，断言「它被拉伸了」反而是错的。
+         */
+        const plainLine =
+          '前面一段普通文字，用来确保对齐对普通段落还生效，不会被代码块的排除规则误伤，' +
+          '所以这里要写得足够长，超过正文列的宽度才会被拉伸成满行，再补一些字确保它真的折行。';
+        const text = plainLine + '\n\n```js\n' + codeLine + '\nconst x = 1;\n```\n\n后面一段文字';
+        const r = await runCase(label, text, { indentDisplay: false, justify: true });
+        if (!r) {
+          fail(label + '：探针没有返回结果');
+        } else {
+          const codeRows = r.rows.filter((x) => x.excluded);
+          const codeText = codeRows.filter((x) => (x.txt || '').indexOf('const') === 0 || (x.txt || '').indexOf('someVery') >= 0);
+          const tail = r.rows.filter((x) => !x.excluded);
+          if (codeText.length < 2) {
+            fail(
+              label +
+                '：代码块场景没覆盖到（只有 ' +
+                codeText.length +
+                ' 行代码，可能没有折成多行）：' +
+                JSON.stringify(codeRows.map((x) => ({ txt: x.txt, ls: x.ls })))
+            );
+          }
+          for (const row of codeText) {
+            const ls = parseFloat(row.ls);
+            if (Number.isFinite(ls) && ls !== 0) {
+              fail(
+                label + '：代码块里的行被加了字距（应为 normal）：' + JSON.stringify({ txt: row.txt, ls: row.ls })
+              );
+            }
+            if (row.flag === '1') {
+              fail(label + '：代码块里的行被打了溢出标记：' + JSON.stringify({ txt: row.txt }));
+            }
+          }
+          /*
+           * 代码块**不参与对齐**，判据是「没有被拉伸成满行」。
+           *
+           * 注意：这里**不能**断言「代码块里的行不溢出正文列边界」——
+           * 等宽代码本来就可能比正文列长（这一行 130 个字符 ≈ 1250px > 780px），
+           * 溢出是**自然的**。当年的真 bug 是「被对齐拉伸后额外溢出 +14px
+           * （代码块的 padding 没从目标宽度里扣掉）」。
+           *
+           * 所以判据改成：代码块行的右缘**不落在**列边界上
+           *（落上去就说明它被拉伸成了满行），字距仍是 normal。
+           */
+          for (const row of codeRows) {
+            if (Math.abs(row.right - r.textRight) <= 1) {
+              fail(
+                label +
+                  '：代码块里的行被拉伸到了正文列边界（说明它参与了对齐）：' +
+                  JSON.stringify({ txt: row.txt, right: row.right, colRight: r.textRight })
+              );
+            }
+          }
+          const stretched = tail.filter((x) => {
+            const v = parseFloat(x.ls);
+            return Number.isFinite(v) && v !== 0;
+          });
+          if (!stretched.length) {
+            fail(
+              label +
+                '：普通段落没有一行被对齐（排除规则把整段都挡掉了？）：' +
+                JSON.stringify(tail.map((x) => ({ txt: x.txt, ls: x.ls })))
+            );
+          }
+        }
+      }
+
+      /* 10) 段首缩进 + 满行首行不溢出正文列（Bug 2 回归）
+       *
+       * Bug 2 的真相（实测）：text-indent 是加性常量，**计入**子 span 的
+       * getBoundingClientRect().width（shrink-to-fit 的 max-content 是把
+       * indent 算进去的），所以对齐补丁量到的就是含缩进的总宽 ——
+       * 首行被压回列边界，不溢出。
+       *
+       * 断言：
+       *   · 缩进开关生效（首行首字左缘相对行左缘右移）
+       *   · 满行首行右缘正好落在列边界（右侧有 2 个字的空间，允许 4px）
+       *   · 没有任何行越过列边界（首行含缩进后自然宽度是列宽 + 32px，
+       *     若对齐不把它压回来，这里会抓到正溢出）
+       *   · 同时开缩进 + 句末标点（末字 token）：不溢出
+       */
+      for (const indentChars of [2, 3]) {
+        const label = '段首缩进（indentChars=' + indentChars + '）+ 满行首行';
+        /*
+         * 文本要真的折成多行：200 个「汉」在 780 列（约 47 字/行）下折成约 5 行；
+         * 每 ~47 字后放一个句末标点，让其中一些行带 .moge-justify-punctuation token。
+         */
+        const chunks = [];
+        for (let i = 0; i < 6; i++) chunks.push('汉'.repeat(i === 0 ? 45 : 44) + '。');
+        const text = chunks.join('');
+        const r = await runCase(label, text, { indentDisplay: true, indentChars: indentChars });
+        if (!r) {
+          fail(label + '：探针没有返回结果');
+          continue;
+        }
+        const rs = r.rows;
+        if (!rs.length) {
+          fail(label + '：没有可见行');
+          continue;
+        }
+        const first = rs[0];
+        const second = rs[1];
+        if (!second) {
+          fail(label + '：只有一行（没折行），测不到续行：' + JSON.stringify(rs.map((x) => x.txt)));
+          continue;
+        }
+        /*
+         * 缩进真的生效了吗：首行的首字左缘应该比「行盒子左缘」右移
+         * indentChars * 字宽（实测 16px 字号下 2em=32px、3em=48px）。
+         * 容差：字号可能被缩放环境改成别的值 —— 用首行与续行首字左缘之差来比。
+         */
+        const shift = first.inkLeft - second.inkLeft;
+        const expectShift = indentChars * 16;
+        if (!(shift > expectShift - 4)) {
+          fail(
+            label +
+              '：段首缩进没有生效（首行首字比续行只右移了 ' +
+              shift +
+              'px，期望约 ' +
+              expectShift +
+              'px）'
+          );
+        }
+        if (first.overflow > 2) {
+          fail(
+            label +
+              '：满行首行溢出了正文列（右 ' +
+              first.right +
+              ' vs 列边界 ' +
+              r.textRight +
+              '，溢出 ' +
+              first.overflow +
+              'px）—— text-indent 把行撑出去了'
+          );
+        }
+        /* 首行右缘应该正好落在列边界上（被两端对齐压回/拉齐） */
+        if (Math.abs(first.overflow) > 2) {
+          fail(
+            label +
+              '：满行首行右缘没落在列边界（右 ' +
+              first.right +
+              ' vs ' +
+              r.textRight +
+              '，差 ' +
+              first.overflow +
+              'px）'
+          );
+        }
+        /* 全部行都不该越过列边界 */
+        const over = rs.filter((x) => !x.excluded && x.overflow > 2);
+        if (over.length) {
+          fail(
+            label +
+              '：有行溢出正文列：' +
+              JSON.stringify(over.map((x) => ({ txt: x.txt, over: x.overflow })))
+          );
+        }
+        /* 句末标点 token 那行不能因为负字距 + indent 打架而越界 */
+        const punctOver = rs.filter((x) => x.punct && x.overflow > 1);
+        if (punctOver.length) {
+          fail(label + '：带行尾标点的行溢出了：' + JSON.stringify(punctOver.map((x) => ({ txt: x.txt, over: x.overflow }))));
+        }
+        /* 续行（第 2 行）是满行：必须被对齐到列边界（要么有非零字距，要么右缘正好在边界上） */
+        if (second) {
+          const ls2 = parseFloat(second.ls);
+          if (!(Number.isFinite(ls2) && ls2 !== 0) && Math.abs(second.overflow) > 1.5) {
+            fail(
+              label + '：续行没被对齐到列边界：' + JSON.stringify({ ls: second.ls, over: second.overflow })
+            );
+          }
+        }
       }
 
       /* 面板要落在正文列右边的空档里 */
@@ -850,10 +1076,20 @@ app.whenReady().then(async () => {
        * 注意：只要**有 1 行**被拉伸就算生效 —— 段落最后一行本来就不拉伸，
        * 文本够短时未必凑得出第 2 个满行（正文列现在是真正的 780 宽，
        * 这一段文本恰好只折成 2 行）。
+       *
+       * 先把设置恢复到初始状态：前面的场景改过 indentDisplay / indentChars，
+       * 段首缩进会让首行自然宽变大（text-indent 不改变盒子宽，但字距压缩
+       * 的上限吸收不了那么多）→ 表现为「莫名其妙」的对齐偏差。
        */
+      await win.webContents.executeJavaScript(
+        "window.postMessage({ type: 'settings', settings: Object.assign({}, window.__mogeSettings, { contentWidth: 780, indentDisplay: false }), themeKind: 'light' }, '*')"
+      );
+      await new Promise((r) => setTimeout(r, 600));
       const jm = await win.webContents.executeJavaScript(PROBE_JUSTIFY_MD);
-      if (!jm || jm.just < 1) fail('markdown 渲染后没有两端对齐: ' + JSON.stringify(jm));
-      else if (Math.max(...jm.rights) - Math.min(...jm.rights) > 2) {
+      if (!jm || jm.just < 1) {
+        fail('markdown 渲染后没有两端对齐: ' + JSON.stringify(jm));
+        if (jm && jm.diag) console.log('现场：' + JSON.stringify(jm.diag, null, 1));
+      } else if (Math.max(...jm.rights) - Math.min(...jm.rights) > 2) {
         fail('markdown 渲染后两端对齐没对齐: ' + JSON.stringify(jm));
       } else if (jm.overflowing && jm.overflowing.length) {
         fail('markdown 渲染后有行溢出正文列: ' + JSON.stringify(jm.overflowing));

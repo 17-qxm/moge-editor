@@ -337,6 +337,44 @@ function mogeVisibleCharCount(el) {
     walk(el);
     return n;
 }
+
+/**
+ * 这一行是不是「不该参与两端对齐」的行？
+ *
+ * 两端对齐的前提：行的文字从正文列左边缘起排、按正文字体度量、占满正文列。
+ * markdown 渲染里有些行的前提根本不成立 —— 拉伸/压回只会把版面搞坏：
+ *
+ *   · 代码块（.moge-md-codeblock / 行级 .moge-md-codeblock-line）：
+ *     等宽字体 + 行级 padding 14px（markdown.css），右边界口径是
+ *     「正文列 - padding」，不是正文列；而且代码本来就该保持左对齐、
+ *     字距必须原样。软折行的代码行照样拉伸 → 每行末尾被拉长、字符被压扁。
+ *   · 标题（.moge-md-heading，字号按级次放大 1.05em~1.8em）：
+ *     正文字体的折行宽度口径对不上；而且它本来就不是「两端对齐的正文段」。
+ *   · 分隔线（.moge-md-rule）：是画出来的线，不是文字。
+ *
+ * 列表 / 引用 / 表格：它们只是字体/颜色不同（或加一点 inline padding），
+ * 行级没有 padding、文字仍从列左缘起排、按正文字体度量，
+ * 折行挤下来的满行照样该对齐 —— 实测（780 列）右缘正好落在列边界，
+ * 所以保留参与。行里的 inline 代码、加粗也一样保留。
+ *
+ * 判定方式：只看 DOM（行级 class 在 .view-line 上，文字级 class 在子 span 上），
+ * 不看模型 —— 对齐只影响「看得见」的文字。
+ */
+function mogeLineIsExcluded(inner, domNode) {
+    // 文字级（子 span）：代码块、标题、分隔线
+    if (inner && inner.querySelector) {
+        if (inner.querySelector('.moge-md-codeblock, .moge-md-heading, .moge-md-rule')) {
+            return true;
+        }
+    }
+    // 行级（.view-line）：代码块整行底色（markdown-view.js 的 lineStyle）
+    if (domNode && domNode.classList) {
+        if (domNode.classList.contains('moge-md-codeblock-line')) {
+            return true;
+        }
+    }
+    return false;
+}
 `;
 
 const JUSTIFY_METHOD = `
@@ -432,6 +470,27 @@ const JUSTIFY_METHOD = `
             if (!inner) {
                 continue;
             }
+            /*
+             * 代码块 / 标题 / 分隔线不参与对齐（见 mogeLineIsExcluded）。
+             * 必须放在「清除旧字距」之前 —— skip 的行会被清零，
+             * 否则 monaco 复用 DOM 节点时，上一轮写进去的 letter-spacing 会残留。
+             * 这类行也不打 data-moge-overflow 标记：它们本来就不按正文列口径量。
+             */
+            if (mogeLineIsExcluded(inner, domNode)) {
+                domNode.removeAttribute('data-moge-overflow');
+                if (domNode.style.letterSpacing) {
+                    domNode.style.letterSpacing = '';
+                }
+                const oldPunct = inner.querySelector ? inner.querySelector('.moge-justify-punctuation') : null;
+                if (oldPunct && oldPunct.style.letterSpacing) {
+                    oldPunct.style.letterSpacing = '';
+                }
+                items.push({ line: line, domNode: domNode, inner: inner, skip: true, count: 0 });
+                if (domNode.style.letterSpacing) {
+                    line.resetCachedWidth();
+                }
+                continue;
+            }
             // 不是满行（段落末行）=> 保持左对齐
             let continues = false;
             try {
@@ -441,7 +500,8 @@ const JUSTIFY_METHOD = `
             }
             const count = mogeVisibleCharCount(inner);
             if (!count) {
-                // 整行都被藏起来了（空行 / 纯标记行）=> 清字距
+                // 整行都被藏起来了（空行 / 纯标记行）=> 字距清零 + 清掉上一轮残留的标记
+                domNode.removeAttribute('data-moge-overflow');
                 items.push({ line: line, domNode: domNode, inner: inner, skip: true, count: 0 });
                 continue;
             }
@@ -528,7 +588,7 @@ const JUSTIFY_METHOD = `
                     item.line.resetCachedWidth();
                     continue;
                 }
-                const overLimit = Math.max(charWidth * 2, targetWidth * 0.12);
+                const overLimit = Math.max(charWidth * 2, targetWidth * 0.15);
                 if (deficit < -overLimit) {
                     item.domNode.style.letterSpacing = '';
                     item.line.resetCachedWidth();
@@ -564,18 +624,22 @@ const JUSTIFY_METHOD = `
             //
             // 「比正文区还宽」的几种常见原因：
             //   · 中文禁则让 monaco 多塞了一个字进来；
-            //   · **Markdown 加粗**：monaco 是按 400 字重算换行点的，但加粗的
-            //     拉丁字母每字会宽 0.3px 左右（Songti 这类字体没有真粗体，
+            //   · **Markdown 加粗**：monaco 是按 400 字重算折行点的，但加粗的
+            //     拉丁字母每字会宽 0.95px 左右（Songti 这类字体没有真粗体，
             //     浏览器合成出来的会略微变宽）。于是一行加粗文字渲染出来比
             //     monaco 估的宽 —— 整行溢出正文列，末尾的字还会被裁掉。
-            //     （实测：EULA.md 里一行有 42 个加粗拉丁字母，超出 27px。）
             //   · monaco 的内部字体度量与浏览器实际渲染有系统性偏差
             //     （实测同一段文字，monaco 估 ~770px、浏览器渲染 806px）。
             //
-            // 所以阈值放宽成「正文区的 12% 与两个字宽里取大的那个」：
-            // 加粗（以及 monaco 度量与浏览器渲染的系统性偏差）差的那点宽度能压回去
-            // （实测字距收紧 0.4~0.8px/字），真正病态的行（超长英文单词）还是会被拦下。
-            const overLimit = Math.max(charWidth * 2, targetWidth * 0.12);
+            // 阈值取「正文区的 15% 与两个字宽里取大的那个」。
+            //
+            // 为什么是 15% 而不是更小的数：加粗带来的额外宽度是
+            // **每字 0.95px × 字符数**，对长行是**线性增长**的 ——
+            // 实测一行 100 个加粗拉丁字母就多出 95px（占 780px 的 12.2%），
+            // 阈值若取 12% 恰好把它挡在外面 → 整行溢出 95px、末尾被裁。
+            // 15% 能覆盖「整行加粗」这种极端情况；而真正病态的行
+            // （一个超长不可断的英文单词，deficit 超过半个正文区）仍会被拦下。
+            const overLimit = Math.max(charWidth * 2, targetWidth * 0.15);
             if (deficit > targetWidth * 0.5 || deficit < -overLimit) {
                 item.domNode.style.letterSpacing = '';
                 item.line.resetCachedWidth();

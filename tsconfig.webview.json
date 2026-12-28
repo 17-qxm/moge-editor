@@ -17,7 +17,8 @@
     "types/webview.d.ts",
     "media/moge-editor.js",
     "media/count-words.js",
-    "media/markdown-view.js"
+    "media/markdown-view.js",
+    "media/katex-loader.js"
   ],
   "exclude": ["node_modules", "media/monaco/**"]
 }

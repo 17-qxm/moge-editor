@@ -71,9 +71,17 @@ const HARNESS_HTML = `<!DOCTYPE html>
 <script>
   window.__messages = [];
   window.__consoleErrors = [];
+  /*
+   * 会话 epoch：主进程真实实现会生成一个随机值（extension.js 的 nonce()），
+   * 随 init 下发给 webview；webview 只认带当前 epoch 的 edit。
+   * 测试桩要模拟这个 —— 不带 epoch 的话 webview 不会外发任何 edit
+   * （pushEdit 里有一句「没有 currentEpoch 就 return」）。
+   */
+  window.__epoch = 'test-epoch-' + Math.random().toString(36).slice(2, 10);
   window.__sendInit = function () {
     window.postMessage({
       type: 'init',
+      epoch: window.__epoch,
       text: ${JSON.stringify(SAMPLE)},
       eol: 1,
       themeKind: ${JSON.stringify(process.env.MOGE_THEME_KIND || 'light')},
@@ -104,6 +112,7 @@ const HARNESS_HTML = `<!DOCTYPE html>
 </script>
 <script src="/media/count-words.js"></script>
 <script src="/lib/markdown.js"></script>
+<script src="/lib/paste-md.js"></script>
 <script src="/media/markdown-view.js"></script>
 <script type="module" src="/media/moge-editor.js"></script>
 <script>
@@ -130,8 +139,9 @@ function startServer(extRoot) {
         res.end(HARNESS_HTML);
         return;
       }
-      const file = path.join(extRoot, url.pathname.replace(/^\/+/, ''));
-      if (!file.startsWith(extRoot) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      const rootAbs = path.resolve(extRoot);
+      const file = path.resolve(rootAbs, url.pathname.replace(/^\/+/, ''));
+      if (path.relative(rootAbs, file).startsWith('..') || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
         res.writeHead(404);
         res.end('not found');
         return;
@@ -326,7 +336,9 @@ const PROBE_INDENT_TXT = `(async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   for (let i = 0; i < 20; i++) {
     await sleep(100);
-    if (!window.__mogeSettings.isMarkdown) break;
+    /* 等「当前设置」真的变成 .txt 模式（webview 把它存在 __mogeCurrentSettings） */
+    const cur = window.__mogeCurrentSettings || window.__mogeSettings;
+    if (cur && cur.isMarkdown === false) break;
   }
   await sleep(200);
   m.setValue('段落第一行');
@@ -686,6 +698,20 @@ const PROBE_JUSTIFY_CASE = `(async () => {
   }
 
   m.setValue(String(c.text || ''));
+  /*
+   * 把光标挪到**文档末尾**。
+   *
+   * 为什么：Typora 式编辑里，光标落在某个行内块里时，那个块的标记会**露出来**
+   * （hideInline 在 revealInline 时直接 return）—— 这是**正确行为**。
+   * 而 setValue 之后光标在 (1,1)，如果文本以两个星号开头，光标就在加粗块里，
+   * 标记会露出来，量到的宽度也就多出那两个星号 —— 干扰「加粗行溢出」的测量。
+   */
+  try {
+    const lastLine = m.getLineCount();
+    e.setPosition({ lineNumber: lastLine, column: m.getLineMaxColumn(lastLine) });
+  } catch (_) {
+    /* 忽略 */
+  }
   if (window.__mogeRefreshMarkdown) window.__mogeRefreshMarkdown();
   e.layout();
 
@@ -733,6 +759,38 @@ const PROBE_JUSTIFY_CASE = `(async () => {
           fontSize: parseFloat(getComputedStyle(s).fontSize) || 0,
         };
       });
+      /*
+       * 「不该参与两端对齐」的行：代码块 / 标题 / 分隔线（见 monaco-patch.js 的
+       * mogeLineIsExcluded）。它们右边界口径不同 —— 不做通用断言，
+       * 由专门场景单独验「字距为 normal 且不溢出」。
+       */
+      const excluded =
+        !!l.querySelector('.moge-md-codeblock, .moge-md-heading, .moge-md-rule') ||
+        l.classList.contains('moge-md-codeblock-line');
+      /*
+       * 行装不装得下：自然宽度（字距归零）比正文列宽。
+       * 列表/引用/表格里有 inline padding（0.4em / 0.8em）的行，
+       * 被折行挤下来的满行天然就比列宽多那几个像素 —— 那是排版本来的样子，
+       * 不是溢出。真正该判「溢出」的是「装不下还被硬塞进来」的行：
+       * 自然宽度 ≤ 列宽（或包含 indent 后仍 ≤ 列宽），却因为对齐没做好而越界。
+       */
+      const lsNum = parseFloat(cs.letterSpacing) || 0;
+      let natural = ir.width;
+      if (Number.isFinite(lsNum) && lsNum !== 0) {
+        let vis = 0;
+        const walk2 = (node) => {
+          for (let ch = node.firstChild; ch; ch = ch.nextSibling) {
+            if (ch.nodeType === 3) vis += (ch.nodeValue || '').replace(/[\u200B-\u200F\u2060\uFEFF]/g, '').length;
+            else if (ch.nodeType === 1) {
+              if (getComputedStyle(ch).display === 'none') continue;
+              if (ch.classList && ch.classList.contains('mtkz')) continue;
+              walk2(ch);
+            }
+          }
+        };
+        walk2(inner);
+        natural = ir.width - lsNum * vis;
+      }
       rows.push({
         txt: (l.innerText || '').replace(/\\u00a0/g, ' ').slice(0, 30),
         ls: cs.letterSpacing,
@@ -744,6 +802,43 @@ const PROBE_JUSTIFY_CASE = `(async () => {
         bold: boldRuns.length > 0,
         punct: !!l.querySelector('.moge-justify-punctuation'),
         boldRuns: boldRuns,
+        excluded: excluded,
+        natural: Math.round(natural * 100) / 100,
+        flag: l.getAttribute('data-moge-overflow'),
+        /* 行级 / 文字级 class（诊断 & 断言用） */
+        lineCls: l.className || '',
+        codeblock: !!(l.classList.contains('moge-md-codeblock-line') || l.querySelector('.moge-md-codeblock')),
+        heading: !!(l.querySelector('.moge-md-heading') || l.querySelector('.moge-md-h1, .moge-md-h2, .moge-md-h3, .moge-md-h4, .moge-md-h5, .moge-md-h6')),
+        /* 段首文字左缘（用于验缩进确实生效）：首字符 Range 的左缘 */
+        inkLeft: (() => {
+          let first = null;
+          const walk3 = (node) => {
+            for (let ch = node.firstChild; ch && !first; ch = ch.nextSibling) {
+              if (ch.nodeType === 3) {
+                const v = ch.nodeValue || '';
+                if (v.trim()) first = ch;
+              } else if (ch.nodeType === 1) {
+                if (getComputedStyle(ch).display === 'none') continue;
+                walk3(ch);
+              }
+            }
+          };
+          walk3(inner);
+          if (!first) return null;
+          try {
+            const rg = document.createRange();
+            const v = first.nodeValue || '';
+            let s = 0;
+            while (s < v.length && /\\s/.test(v.charAt(s))) s++;
+            rg.setStart(first, s);
+            rg.setEnd(first, Math.min(v.length, s + 1));
+            const rr = rg.getClientRects();
+            return rr.length ? Math.round(rr[0].left * 100) / 100 : null;
+          } catch (e) {
+            return null;
+          }
+        })(),
+        lineLeft: Math.round(l.getBoundingClientRect().left * 100) / 100,
       });
     }
     return {
@@ -803,7 +898,7 @@ const PROBE_JUSTIFY_CASE = `(async () => {
     return Number.isFinite(v) && v < 0;
   });
   /* 满行 = 宽度已经撑满正文列的行（段落末行/短行不算） */
-  const full = rows.filter((r) => r.width >= textWidth - 5);
+  const full = rows.filter((r) => !r.excluded && r.width >= textWidth - 5);
 
   return {
     label: c.label || '',
@@ -826,7 +921,21 @@ const PROBE_JUSTIFY_CASE = `(async () => {
     /* 满行的右边缘 —— 拉伸的和压回的都算，它们都该落在列边界上 */
     fullRights: full.map((r) => r.right),
     fullCount: full.length,
-    overflowing: rows.filter((r) => r.overflow > 1),
+    /*
+     * 「装不下」之外的真溢出：
+     *   · 排除行（代码块/标题/分隔线）不参与 —— 口径不同，由专门场景验；
+     *   · 自然宽度 ≤ 列宽的行，却还是越过了列边界 → 对齐没兜住，末尾会被裁；
+     *   · 自然宽度 > 列宽的行（列表/引用的 inline padding）只有溢出超过 2px 才算
+     *     （1px 以内是行级区块/对齐的舍入，排版本就这样）。
+     */
+    overflowing: rows.filter((r) => {
+      if (r.excluded) return false;
+      const over = r.overflow;
+      if (over <= 1) return false;
+      if (typeof r.natural !== 'number') return true;
+      if (r.natural <= textWidth + 0.5) return true;
+      return over > 2;
+    }),
     punctRows: rows.filter((r) => r.punct),
     textLeft: Math.round(textLeft),
     textRight: Math.round(textRight),
@@ -863,13 +972,33 @@ const PROBE_JUSTIFY_MD = `(async () => {
   const e = window.__mogeEditor; const m = e.getModel();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   m.setValue('这一段**加粗的中文**文字用来测试，在 Markdown 渲染之后两端对齐还能不能好好工作，我们再多写很多很多字来确保这一行会折到第二行，继续补字继续补字直到超过一行为止。');
-  window.__mogeRefreshMarkdown(); e.layout();
-  /* 等 DOM 稳定（隐藏窗口里是懒的） */
-  for (let i = 0; i < 30; i++) {
+  /*
+   * 顺序很重要：**先 layout（让 monaco 重新折行），再刷 markdown**。
+   * 反过来的话，刷的时候量到的是旧折行位置。
+   */
+  e.layout();
+  window.__mogeRefreshMarkdown();
+  /*
+   * 等字距真的被设上。
+   *
+   * ⚠️ 轮询里**不能**再调 e.layout() ——
+   * layout 会让 monaco 重写 .view-line 的 inline style，**把我们刚设的
+   * letter-spacing 清掉**，于是量到的是刚被清空的字距（永远对不齐）。
+   *
+   * ⚠️ 判断「有没有字距」不能用 parseFloat(x) !== 0 ——
+   * parseFloat('normal') 是 NaN，而 NaN !== 0 为真，
+   * 会让「还没对齐」的状态被误判成「已对齐」而立刻退出循环。
+   */
+  for (let i = 0; i < 40; i++) {
     await sleep(200);
-    e.layout();
-    const ls = [...document.querySelectorAll('.monaco-editor .view-line')].map((l) => getComputedStyle(l).letterSpacing);
-    if (ls.length >= 2 && ls.some((x) => parseFloat(x) !== 0)) break;
+    const ls = [...document.querySelectorAll('.monaco-editor .view-line')].map(
+      (l) => getComputedStyle(l).letterSpacing
+    );
+    const hasSpacing = ls.some((x) => {
+      const v = parseFloat(x);
+      return Number.isFinite(v) && v !== 0;
+    });
+    if (ls.length >= 2 && hasSpacing) break;
   }
   const li = e.getLayoutInfo();
   const fr = document.querySelector('.moge-frame').getBoundingClientRect();
@@ -880,16 +1009,35 @@ const PROBE_JUSTIFY_MD = `(async () => {
     return {
       ls: getComputedStyle(l).letterSpacing,
       right: Math.round(ir.right * 100) / 100,
+      width: Math.round(ir.width * 100) / 100,
       overflow: Math.round((ir.right - colRight) * 100) / 100,
+      textIndent: getComputedStyle(inner).textIndent,
     };
   });
-  const just = lines.filter((x) => parseFloat(x.ls) > 0);
+  const just = lines.filter((x) => {
+    const v = parseFloat(x.ls);
+    return Number.isFinite(v) && v > 0;
+  });
   return {
     total: lines.length,
     just: just.length,
     rights: just.map((x) => x.right),
     colRight: Math.round(colRight),
     overflowing: lines.filter((x) => x.overflow > 1),
+    /* 诊断现场：出问题时能看出是谁的锅 */
+    diag: {
+      lines: lines,
+      frame: { left: Math.round(fr.left), right: Math.round(fr.right), width: Math.round(fr.width) },
+      contentWidth: li.contentWidth,
+      contentLeft: li.contentLeft,
+      vsw: li.verticalScrollbarWidth,
+      /* 注意：settings 是 webview 模块里的变量，executeJavaScript 拿不到，
+         所以这里只用 editor 的公开选项。 */
+      justifyWrappedLines: e.getRawOptions ? e.getRawOptions().justifyWrappedLines : null,
+      fontSize: e.getRawOptions ? e.getRawOptions().fontSize : null,
+      lineHeight: e.getRawOptions ? e.getRawOptions().lineHeight : null,
+      windowWidth: window.innerWidth,
+    },
   };
 })()`;
 

@@ -53,7 +53,8 @@ code --install-extension moge-editor-0.2.0.vsix
 ```
 
 > `npm run package` 会先 `npm run sync`（打补丁 + 构建 Monaco），再打包；
-> 打包器是仓库自带的 `scripts/package.js`（自己写的 zip，70 行）。
+> 打包器是仓库自带的 `scripts/package.js`（零依赖，自己写的 zip；
+> 会强制带上 Monaco 与 KaTeX 的许可文件，缺了直接报错退出）。
 > 升级 monaco-editor-core 后只要重跑 `npm run build:monaco` 即可。
 
 ---
@@ -165,13 +166,14 @@ code --install-extension moge-editor-0.2.0.vsix
 
 | 语法 | 效果 |
 | --- | --- |
-| `# 标题` ~ `###### 标题` | 标记隐藏，字号放大（上限夹在行高里，不会被裁），h1/h2 带下边框 |
-| `**粗体**` / `*斜体*` / `~~删除线~~` | 标记隐藏，只留样式 |
-| `` `行内代码` `` | 标记隐藏，等宽 + 浅色底 |
-| `[文字](地址)` | 方括号与地址隐藏，文字是主题链接色 + 下划线 |
+| `# 标题` ~ `###### 标题` | 标记隐藏，字号按比例放大（h1 1.8em ~ h6 1.05em），并用行高倍数撑开行距、不会被裁；h1/h2 带下边框 |
+| `**粗体**` / `__粗体__` / `*斜体*` / `~~删除线~~` | 标记隐藏，只留样式 |
+| `***粗斜体***` | 标记隐藏，粗 + 斜体同时生效 |
+| `` `行内代码` `` | 标记隐藏，等宽 + 浅色底。**n 个反引号**围起来也行（CommonMark 规则：里面可以有更少的反引号） |
+| `[文字](地址)` | 方括号与地址隐藏，文字是主题链接色 + 下划线。地址后面带标题 `[文字](地址 "标题")` 时标题一并隐藏，且**不会混进地址里** |
 | `![图](地址)` | 语法隐藏，**真正显示图片**（远程地址直接加载；相对路径按文档所在目录解析；加载失败显示 alt 文字） |
 | `[![徽章](图)](地址)` | 徽章：外层链接 + 内层图片一起处理，**不会漏出 `](地址)`** |
-| `> 引用` | 每行的 `>` 隐藏，整块左边框 + 斜体 |
+| `> 引用` | 每行的 `>` 隐藏，整块左边框 + 斜体。**嵌套引用**（`> >`）每层的 `>` 都隐藏 |
 | `- 列表` / `1. 列表` | 列表符号保留（留住列表感），整块上样式 |
 | `---` 分隔线 | 文字透明，只留一条短横线 |
 | 围栏代码块 | 围栏行隐藏；**整行**底色（isWholeLine 铺满整行）+ 首尾圆角 + 等宽字体 + 左右 14px 留白；**语言标签**（`js`）小徽标 + **VS Code 自带的语法高亮** |
@@ -202,8 +204,19 @@ code --install-extension moge-editor-0.2.0.vsix
 
 **Markdown 渲染后的两端对齐**：字距是按**渲染出来的**字符加的，被 `display:none` 藏起来的
 标记（`**` 等）既不占宽度也不吃字距。所以补丁里数的是**可见字符数**
-（`mogeVisibleCharCount()` 遍历 DOM 跳过隐藏元素），而不是 `textContent` 的长度 ——
-后者会把字距摊薄，行尾差 3~4px 对不齐。
+（`mogeVisibleCharCount()` 遍历 DOM，跳过 `display:none`、`.mtkz` 定宽空白盒、零宽字符），
+而不是 `textContent` 的长度 —— 后者会把字距摊薄，行尾差 3~4px 对不齐。
+
+**粘贴富文本自动转成 Markdown**：从 Word / 网页 / 微信复制过来的内容，粘贴进去是干净的
+Markdown（标题 `#`、加粗 `**`、列表 `-`、有序列表自动编号、引用 `>`、代码块围栏、
+表格转管道表、链接 `[文字](地址)`…）。剪贴板里**本来就是 Markdown 源码**时**不转**
+（避免 `**加粗**` 被转义成 `\*\*加粗\*\*`）。按住 `Ctrl`（macOS `Cmd`）粘贴可强制保持原样。
+实现：`lib/paste-md.js`（零依赖纯函数，主进程 / webview / 单测共用一份）。
+
+**数学公式（KaTeX）**：引擎与字体已经内置（`media/vendor/katex/`），
+`media/katex-loader.js` 提供**按需加载**（文档里没有公式时一个字节都不加载）。
+**渲染还没接进 Markdown 扫描器** —— 识别 `$…$` / `$$…$$` 的规则与编辑交互还在做，
+详见「已知限制」。
 
 **加粗行也能对齐**：Monaco 是按**正常字重**算换行点的，而 Markdown 加粗渲染出来是粗体 ——
 宋体这类字体没有真正的粗体，浏览器合成出来的粗体每字要宽约 0.95px（400 字重 7.50px/字，
@@ -239,7 +252,8 @@ code --install-extension moge-editor-0.2.0.vsix
 > 所以文档里的远程图片会向第三方服务器发请求（带 IP，可能带 Referer）。
 > 这是 Typora / VS Code 预览 Markdown 的常规行为，但如果你在处理敏感文档，注意这一点。
 > 相对路径经 `asWebviewUri` 转成本地资源 URI，只读你自己的文件
-> （文档所在目录也在 webview 的 `localResourceRoots` 里，否则本地图片会被拒）。
+> （文档所在目录**和它所属的工作区目录**都在 webview 的 `localResourceRoots` 里，
+> 否则本地图片会被拒 —— 工作区放行是为了支持 `../assets/a.png` 这种写法）。
 
 **图片是怎么画出来的**：Monaco 的装饰插不了 `<img>` 元素，所以图片是这样做的：
 
@@ -325,7 +339,7 @@ code --install-extension moge-editor-0.2.0.vsix
 | 墨阁：切换打字机模式 | 快捷键 `Ctrl+Alt+T`：打开时把光标行放到视窗正中，之后固定在这个相对高度 |
 | 墨阁：切换编辑器明暗模式 | 跟随 VS Code → 暗黑 → 亮色（决定用配色预设的哪一份） |
 | 墨阁：切换编辑器配色 | 跟随 VS Code → 墨阁 → 羊皮纸 → 水墨 → 黑白 |
-| 墨阁：清除段首空格 | 把当前文件每一行行首的空格 / 制表符 / 全角空格去掉 |
+| 墨阁：清除段首空格 | 把**普通段落**的行首空格 / 制表符 / 全角空格去掉（列表 / 代码块 / 引用的缩进原样保留） |
 | 墨阁：用墨阁编辑器打开 | **就地切换**当前文件到墨阁编辑器（`.md` / `.txt` 打开时，**编辑器标题栏右上角**有这颗钢笔图标） |
 | 墨阁：放大 / 缩小字号 | |
 | 墨阁：查看字数统计 | 发一条通知（字数 / 字符数 / 段落数 / 行数 / 选区 / 今日新增） |
@@ -336,7 +350,8 @@ code --install-extension moge-editor-0.2.0.vsix
 > 「原生编辑器」和「墨阁编辑器」两个。所以这里先记住原来那个标签，
 > 用墨阁打开之后把旧的关掉，焦点留在墨阁上。
 > 已经有一个墨阁编辑器开着这个文件时，就直接切过去（连新开都不新开）。
-> 实现：`findTabByUri()` 找标签 + `TabGroup.close()` 关旧的。
+> 实现：`findTabsByUri()` 找标签 + `vscode.window.tabGroups.close(tab, preserveFocus)` 关旧的
+> （`TabGroup` 本身没有 `close()` 方法，要用 `tabGroups.close()`）。
 
 **打字机模式是「锚点式」的**：打开时把光标行放到视窗**正中**；之后编辑（光标上下移动），
 光标在视窗里的**上下相对位置不变**（scrollTop 跟着走，不会漂）；你自己小小滚一下，
@@ -401,14 +416,29 @@ code --install-extension moge-editor-0.2.0.vsix
 
 ### Monaco 补丁（8 处）
 
-`scripts/monaco-patch.js` 一共打 **8 处**补丁，其中与**折行 / 对齐**相关的处理是：
+`scripts/monaco-patch.js` 一共打 **8 处**补丁（按上游文件分）：
+
+| # | 上游文件 | 改了什么 |
+| --- | --- | --- |
+| A | `common/config/editorOptions.js` | 新增 `justifyWrappedLines` 选项（墨阁自己的，两端对齐的总开关） |
+| B | `viewParts/viewLines/viewLineOptions.js` | 把选项值带进渲染层，并参与 `equals()`（配置变了行才重建） |
+| C | `viewParts/viewLines/viewLine.js` | 满行不走等宽字快速路径（那条路径不认 `letter-spacing`）；行尾句末标点单独成一个 token（`moge-justify-punctuation`），只给这个 token 加负字距补偿 |
+| D | `viewParts/viewLines/viewLines.js` | **两端对齐主体**（约 330 行）：收集可见行 → 清旧字距 → 量自然宽度 → 写 `letter-spacing` → 复核一遍 |
+| E | `viewParts/selections/selections.js` | 选区高亮片左右各外扩 2px（`MOGE_SELECTION_PADDING`） |
+| F1 | `common/viewModel/viewModelLines.js` | 收集被藏起来的字符区间（`moge-md-hide`），交给折行计算 |
+| F2 | `browser/view/domLineBreaksComputer.js` | 折行用的离屏 DOM 里，把隐藏区间包成 `display:none` 的 span（**隐藏字符当零宽**） |
+| F3 | `common/viewModel/viewModelImpl.js` | 装饰变化时触发重新折行（`onHiddenRangesChanged`） |
+
+其中与**折行 / 对齐**相关的细节：
 
 - 折行点按**渲染后的可见宽度**算（被 `display:none` 藏起来的标记当零宽）；
-- 两端对齐按**可见字符数**算字距；
+- 两端对齐按**可见字符数**算字距（跳过 `display:none`、`.mtkz` 定宽空白盒、零宽字符）；
 - 加粗行（合成粗体比正常字重略宽）的溢出保护阈值取「正文区 12%」与「两个字宽」的较大者，
   段落末行也允许用负字距压回正文列宽；
 - 字距压缩每字最多 1.0px（有边界，见「已知限制」）；
-- 收尾还有一遍**复核**：量一次实际渲染宽度再补差值（真正吃字距的字符数未必等于可见字符数）。
+- 收尾还有一遍**复核**：量一次实际渲染宽度再补差值（真正吃字距的字符数未必等于可见字符数）；
+- **代码块 / 标题 / 分隔线不参与对齐**（它们各有自己的宽度口径）；
+- 压不回来的行（仍超宽）会打上 `data-moge-overflow="1"`，可观测。
 
 ### 主题：明暗与配色分开
 
@@ -432,9 +462,12 @@ code --install-extension moge-editor-0.2.0.vsix
 
 缩进不再用「注入文本假缩进」，而是**Monaco 原生机制**：
 
-- `moge.tabSize`（2 / 4 / 8）—— Tab 键与自动缩进用多少空格；
-- `moge.insertSpaces` —— Tab 键插空格（`true`）还是制表符（`false`）；
-- `moge.detectIndentation` —— 要不要自动探测文件里已有的缩进方式（开着会覆盖上面两项）。
+- `moge.followVSCodeIndent`（默认开）—— 缩进跟随 VS Code 的 `editor.tabSize` / `editor.insertSpaces`；
+  关掉它才用下面两项；
+- `moge.tabSize`（2 / 4 / 8）—— Tab 键与自动缩进用多少空格（仅在「不跟随 VS Code」时生效）；
+- `moge.insertSpaces` —— Tab 键插空格（`true`）还是制表符（`false`）（同上）。
+
+> **没有**「自动探测文件里已有缩进」这个开关 —— 早期版本有，已删。
 
 改设置时除了 `editor.updateOptions()`，还会同步 `model.updateOptions()`
 （Monaco 把 tabSize / insertSpaces 存在**模型**上，只改编辑器选项不生效）。
@@ -468,6 +501,17 @@ webview 里跑真正的 Monaco。同步策略：
 - **不回环**：自己刚写进去的内容靠 `appliedQueue` 认领，
   文档变更事件回来时先认领再决定要不要回推。
 
+**会话 epoch**：主进程给每个 webview 会话发一个随机 `epoch`，随 `init` 下发。
+webview 只认带**当前 epoch** 的 `edit`，旧会话的迟到消息直接丢弃 ——
+webview 重载时，旧脚本在卸载前 flush 出的编辑不会盖到新会话上。
+webview 在 `init` 完成前**不发**编辑，只缓冲本地视角；`init` 到达后用 `initAck` 对账
+（本地有改动就把全文带回去，没有就只回执，让主进程核对文档有没有被外部改过）。
+
+**换行符归一化**：Monaco 的 `model.getValue()` 返回 LF 规范化的文本，
+而 VS Code 文档的 `getText()` 用它真实的 EOL（可能是 CRLF）。
+两边直接比较会把「每一次换行」都当成改动 → 一次按键变成整篇替换（撤销粒度丢失、换行符被改）。
+所以比较前先统一到 LF，算出最小替换后再按文档的真实 EOL 写回。
+
 ### 为什么用 ESM 具名导入拿 Monaco
 
 打过补丁的 Monaco 产物只在**有 AMD loader** 的环境里才会挂 `globalThis.monaco`；
@@ -485,7 +529,7 @@ webview 的 CSP 显式放开同源脚本与 worker：
 default-src 'none';
 img-src <cspSource> data: https: http:;
 style-src <cspSource> 'unsafe-inline';
-font-src <cspSource> data:;
+font-src <cspSource> data: [KaTeX 字体来源];
 script-src <cspSource> 'nonce-…';
 worker-src <cspSource> blob:;
 connect-src <cspSource> blob:;
@@ -495,10 +539,14 @@ connect-src <cspSource> blob:;
 > 代价是**打开含远程图片的文档会向那些站点发请求**（带 IP，可能带 Referer）。
 > 这是 Typora / VS Code 预览 Markdown 的常规行为，处理敏感文档时要注意。
 > 相对路径的图片经 `asWebviewUri` 转成本地资源 URI，只读你自己的文件。
+> `font-src` 在有 KaTeX 时会多一个字体来源（与 Monaco 同源，通常就是 `<cspSource>`）。
 
 > **许可**：本扩展是 MIT（见仓库根目录的 `LICENSE`）。
 > 内含**修改过的 Monaco**（MIT），它的许可证与第三方声明
 > 一并打进 `.vsix`（`media/monaco/LICENSE`、`media/monaco/ThirdPartyNotices.txt`）。
+> 内含 **KaTeX 0.19.4**（MIT）与它的字体（SIL OFL 1.1），
+> 声明单独放（`media/vendor/katex/LICENSE`、`media/vendor/katex/ThirdPartyNotices.txt`），
+> 不与 Monaco 的声明混在一起。
 
 ---
 
@@ -512,7 +560,8 @@ moge-editor/
 ├── lib/
 │   ├── count-words.js      统一字数算法
 │   ├── word-stats.js       字数口径 + 「今日新增」的净增算法（按天存一份）
-│   ├── sync-protocol.js    同步协议：串行队列、空事件识别、最小替换、停顿合并
+│   ├── sync-protocol.js    同步协议：串行队列、空事件识别、最小替换、换行符归一化、停顿合并
+│   ├── paste-md.js         富文本 HTML → Markdown（零依赖，纯函数，主进程/webview/单测共用）
 │   └── markdown.js         Markdown 扫描器（与 webview 共用一份）
 ├── media/
 │   ├── moge-editor.js      webview 侧：加载 Monaco、拼写作向选项、打字机、主题、居中正文列
@@ -523,6 +572,8 @@ moge-editor/
 │   ├── markdown-view.js    把扫描结果翻译成 Monaco 装饰
 │   ├── markdown.css        Markdown 渲染样式
 │   ├── count-words.js      同一份字数算法（webview 侧统计用）
+│   ├── katex-loader.js     KaTeX 按需加载器（用到公式时才拉）
+│   ├── vendor/katex/       KaTeX 0.19.4 + woff2 字体 + 许可（MIT + SIL OFL 1.1）
 │   └── monaco/             从 monaco-editor-core 打补丁构建的 Monaco（构建产物，不进 git）
 ├── scripts/
 │   ├── monaco-patch.js     ★ 给 monaco-editor-core 打「满行两端对齐」补丁（8 处）
@@ -537,6 +588,7 @@ moge-editor/
     ├── markdown-test.js    扫描器单测（纯 Node）
     ├── word-stats-test.js  字数与「今日新增」单测
     ├── sync-protocol-test.js 同步协议单测
+    ├── paste-md-test.js    富文本转 Markdown 单测（纯 Node）
     ├── harness.js          模拟 webview 的测试页
     └── electron-check.cjs  真浏览器检查（量 DOM：拉伸、缩进、设置是否生效、markdown 渲染）
 ```
@@ -544,8 +596,10 @@ moge-editor/
 ## 已知限制
 
 - **内核来自 monaco-editor-core，所以没有任何语言定义**：
-  Markdown **没有语法高亮 / 大纲 / 折叠**（只有「隐藏语法标记 + 排版」这层渲染，纯文本写作够用）。
+  Markdown **没有语法高亮 / 大纲**（围栏代码块里的语法高亮是单独打包进去的）。
   要语言服务的话得换回完整的 `monaco-editor`（主包会大 400KB，且语言服务本身还有 12MB）。
+- **数学公式还没接进渲染**：KaTeX 引擎、字体、按需加载器都已内置，
+  但扫描器还不认 `$…$` / `$$…$$`，编辑器里暂时按普通文本显示。
 - 打包的 Monaco 里 `useGpu` 渲染路径下两端对齐不生效（补丁需要 DOM 测量），
   VS Code 的 webview 走的是 DOM 路径，没问题。
 - **满行两端对齐是「均匀字距补偿」**，不是 Knuth-Plass 最优断行：

@@ -524,21 +524,33 @@
         }
       },
 
-      /* 隐藏引用里每行行首的 '>' 与空格 */
+      /*
+       * 隐藏引用里每行行首的 '>' 与空格。
+       *
+       * 嵌套引用每层一个 '>'：`> > 内层` 有两段（第一层 `> ` 和第二层 `> `），
+       * 必须逐段藏 —— 只藏一段的话，内层的 '>' 会以原文露出来。
+       * 逐段的切法：从行首开始，每遇到一个 '>' 就把它和紧跟的空白算一段；
+       * 前导空白只算在第一段里（`  > 引用`）。不依赖正则，
+       * 这样 `> >`、`>>`、`>   >` 各种写法都覆盖得到。
+       */
       hideQuoteMarks: function (start, end) {
         var firstLine = ctx.lineOf(start);
         var lastLine = ctx.lineOf(Math.max(start, end - 1));
         for (var ln = firstLine; ln <= lastLine; ln++) {
           var ls = ctx.starts[ln - 1];
           var le = ctx.lineEnd(ls);
-          var seg = ctx.text.slice(ls, le);
-          var m = /^([ \t]*>+[ \t]?)/.exec(seg);
-          if (!m) continue;
-          var a = ls + m.index;
-          var z = a + m[0].length;
-          if (z <= start) continue;
-          if (a >= end) break;
-          this.hide(Math.max(a, start), Math.min(z, end), 'moge-md-quote');
+          if (le <= start || ls >= end) continue;
+          var p = ls;
+          /* 前导空白只归第一段 */
+          while (p < le && (ctx.text.charCodeAt(p) === 32 || ctx.text.charCodeAt(p) === 9)) p++;
+          while (p < le && ctx.text.charCodeAt(p) === 62 /* '>' */) {
+            var q = p + 1;
+            while (q < le && (ctx.text.charCodeAt(q) === 32 || ctx.text.charCodeAt(q) === 9)) q++;
+            if (q > start && p < end) {
+              this.hide(Math.max(p, start), Math.min(q, end), 'moge-md-quote');
+            }
+            p = q;
+          }
         }
       },
 
@@ -735,6 +747,10 @@
         case 'bold':
           b.style(s, e, 'moge-md-bold', 'moge-md-bold');
           break;
+        case 'bold italic':
+          /* 粗斜体：一个类型两个样式 class（加粗 + 斜体） */
+          b.style(s, e, 'moge-md-bold moge-md-italic', 'moge-md-bold-italic');
+          break;
         case 'italic':
           b.style(s, e, 'moge-md-italic', 'moge-md-italic');
           break;
@@ -760,6 +776,7 @@
         b.renderImage(inl);
         break;
       case 'bold':
+      case 'bold italic':
       case 'italic':
       case 'strike':
       case 'code':

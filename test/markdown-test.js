@@ -364,9 +364,146 @@ test('块覆盖全文：非空行的每个字符恰好属于一个块', () => {
 test('附加导出 lineMarkers：给出每行要隐藏的标记', () => {
   deepEq(lineMarkers('- 项'), [{ start: 0, end: 2 }], '列表行');
   deepEq(lineMarkers('> 引用'), [{ start: 0, end: 2 }], '引用行');
+  deepEq(
+    lineMarkers('> > 内层'),
+    [{ start: 0, end: 2 }, { start: 2, end: 4 }],
+    '嵌套引用逐层给：每层一个 >（含其后的空格）'
+  );
+  deepEq(
+    lineMarkers('> > > 最深'),
+    [{ start: 0, end: 2 }, { start: 2, end: 4 }, { start: 4, end: 6 }],
+    '三层嵌套引用给三段'
+  );
+  deepEq(lineMarkers('>>紧贴'), [{ start: 0, end: 1 }, { start: 1, end: 2 }], '紧贴的两个 > 也算两层');
   deepEq(lineMarkers('```js'), [{ start: 0, end: 5 }], '围栏行');
   deepEq(lineMarkers('```'), [{ start: 0, end: 3 }], '闭围栏行');
   deepEq(lineMarkers('普通文字'), [], '普通行没有标记');
+});
+
+/* ------------------------------------------------ 语法缺口：粗斜体 / 行内代码 / 链接标题 */
+
+/** 把 hid 片段还原成字符，方便断言「藏的到底是哪几段」 */
+function hideSegs(text, inl) {
+  return inl.hide.map((p) => text.slice(p[0], p[1]));
+}
+
+test('强调：***粗斜*** 整段是粗斜体，首尾三个星号全藏', () => {
+  const text = '***粗斜***\n';
+  const r = scan(text);
+  eq(r.inlines.length, 1, '只产生一条行内语法');
+  const b = r.inlines[0];
+  eq(b.type, 'bold italic', '类型是粗斜体（bold + italic）');
+  eq(b.start, 3, '内容起点在三个星号之后');
+  eq(b.end, 5, '内容终点在「粗斜」之后');
+  eq(b.markerStart, 0, 'marker 从第一个星号开始');
+  eq(b.markerEnd, 8, 'marker 到最后一个星号结束');
+  deepEq(
+    b.hide,
+    [
+      [0, 3],
+      [5, 8],
+    ],
+    'hide 精确到偏移：前后各三个星号'
+  );
+  deepEq(hideSegs(text, b), ['***', '***'], '藏掉的是两段 ***');
+  eq(text.slice(b.start, b.end), '粗斜', '留下的内容是「粗斜」');
+
+  /* 下划线版也一样 */
+  const t2 = '___粗斜___\n';
+  const b2 = scan(t2).inlines[0];
+  eq(b2.type, 'bold italic', '三下划线也是粗斜体');
+  deepEq(hideSegs(t2, b2), ['___', '___'], '藏掉两段 ___');
+
+  /* 退而求其次：开头三个、结尾两个 → 按粗体（前面多出来的 * 留着） */
+  const t3 = '***粗**\n';
+  const r3 = scan(t3);
+  eq(r3.inlines.length, 1, '***粗** 也能成一条');
+  eq(r3.inlines[0].type, 'bold', '等长 3 没闭合时退回按 2 个解析成粗体');
+  deepEq(hideSegs(t3, r3.inlines[0]), ['**', '**'], '只藏两段 **，最前面的 * 留着');
+});
+
+test('行内代码：n 个反引号围起来的 code span，内部可以有更少的反引号', () => {
+  const t1 = '``a ` b``\n';
+  const r1 = scan(t1);
+  eq(r1.inlines.length, 1, '一条行内代码');
+  const c1 = r1.inlines[0];
+  eq(c1.type, 'code', '类型是 code');
+  eq(c1.start, 2, '内容起点在两个反引号之后');
+  eq(c1.end, 7, '内容终点在闭合的两个反引号之前');
+  eq(t1.slice(c1.start, c1.end), 'a ` b', '内容里带着一个反引号');
+  eq(c1.markerEnd, 9, 'marker 到闭合的两个反引号之后');
+  deepEq(hideSegs(t1, c1), ['``', '``'], '首尾各藏两个反引号，里面的那个留着');
+  deepEq(
+    c1.hide,
+    [
+      [0, 2],
+      [7, 9],
+    ],
+    'hide 精确到偏移'
+  );
+
+  /* 内容只有一个反引号（被空格包着）：`` ` `` */
+  const t2 = '`` ` ``\n';
+  const c2 = scan(t2).inlines[0];
+  eq(c2 && c2.type, 'code', '`` ` `` 也是行内代码');
+  eq(t2.slice(c2.start, c2.end), '`', '内容是一个反引号（两端各去掉一个空格）');
+  deepEq(hideSegs(t2, c2), ['``', '``'], '藏两段 ``');
+
+  /* 三个反引号围起来、内部有两个反引号 */
+  const t3 = '```x``y```\n';
+  const c3 = scan(t3).inlines[0];
+  eq(c3 && c3.type, 'code', '三个反引号也能围');
+  eq(t3.slice(c3.start, c3.end), 'x``y', '内部两个反引号是字面量');
+  deepEq(hideSegs(t3, c3), ['```', '```'], '藏两段 ```');
+
+  /* 串长不一样的反引号只是字面量：`a `` b` 由单反引号配对，中间两个是内容 */
+  const t4 = '`a `` b`\n';
+  const r4 = scan(t4);
+  eq(r4.inlines.length, 1, '单反引号配对，中间的两个反引号只是内容');
+  eq(t4.slice(r4.inlines[0].start, r4.inlines[0].end), 'a `` b', '内容里带着两个反引号');
+  deepEq(hideSegs(t4, r4.inlines[0]), ['`', '`'], '只藏两头的单个反引号');
+
+  /* 真的没闭合（只有单反引号）还是不算 */
+  eq(scan('``没闭合\n').inlines.length, 0, '两个反引号没闭合：不算行内代码');
+});
+
+test('链接：带标题时 url 不含标题，标题单独放在 title 里', () => {
+  const t1 = '[文](https://example.com "标题")\n';
+  const l1 = scan(t1).inlines[0];
+  eq(l1.type, 'link', '是链接');
+  eq(l1.url, 'https://example.com', 'url 是纯地址');
+  eq(l1.title, '标题', '标题单独存');
+  eq(t1.slice(l1.start, l1.end), '文', '链接文字不变');
+  deepEq(hideSegs(t1, l1), ['[', ']', '(https://example.com "标题")'], '整段 (地址 "标题") 都要藏');
+
+  const t2 = "[文](https://example.com '标题')\n";
+  eq(scan(t2).inlines[0].url, 'https://example.com', '单引号标题：url 仍是纯地址');
+  eq(scan(t2).inlines[0].title, '标题', '单引号标题也能取到');
+
+  const t3 = '[文](https://example.com (标题))\n';
+  eq(scan(t3).inlines[0].url, 'https://example.com', '圆括号标题：url 是纯地址');
+  eq(scan(t3).inlines[0].title, '标题', '圆括号标题也能取到');
+
+  /* 尖括号地址：里面可以有空格 */
+  const t4 = '[文](<https://example.com/a b> "标题")\n';
+  eq(scan(t4).inlines[0].url, 'https://example.com/a b', '尖括号地址保留空格、不含标题');
+  eq(scan(t4).inlines[0].title, '标题', '尖括号地址 + 标题');
+
+  /* 不带标题：url 原样，title 是空串 */
+  const t5 = '[文](u)\n';
+  eq(scan(t5).inlines[0].url, 'u', '无标题时 url 原样');
+  eq(scan(t5).inlines[0].title, '', '无标题时 title 是空串');
+
+  /* 图片同样适用 */
+  const t6 = '[![图](i.png "图标题")](https://example.com "链接标题")\n';
+  const r6 = scan(t6);
+  eq(r6.inlines.length, 2, '徽章出 link + image');
+  eq(r6.inlines[0].url, 'https://example.com', '外层 link 的 url 不含标题');
+  eq(r6.inlines[0].title, '链接标题', '外层 link 的标题');
+  eq(r6.inlines[1].url, 'i.png', '内层 image 的 url 不含标题');
+  eq(r6.inlines[1].title, '图标题', '内层 image 的标题');
+  deepEq(hideSegs(t6, r6.inlines[0]), ['[', ']', '(https://example.com "链接标题")'], '外层藏整段 (地址 "标题")');
+  deepEq(hideSegs(t6, r6.inlines[1]), ['![', ']', '(i.png "图标题")'], '内层藏整段 (地址 "标题")');
 });
 
 /* ---------------------------------------------------------- 徽章相关 */

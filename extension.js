@@ -20,7 +20,8 @@ const Markdown = require('./lib/markdown.js');
 const WordStats = require('./lib/word-stats.js');
 const {
   isEmptyContentChange,
-  computeMinimalEdit: computeMinimalEditSync,
+  computeMinimalEditForDocument,
+  normalizeEol,
   createSerialQueue,
 } = require('./lib/sync-protocol.js');
 
@@ -108,11 +109,11 @@ function updateSetting(key, value) {
  * 求 old → new 的最小替换（公共前后缀裁剪）。
  * 返回 { startOffset, endOffset, text }，偏移都是 UTF-16 码元，和 VS Code 一致。
  *
- * 实现放在 lib/sync-protocol.js 里（那边有 18 项单测），
+ * 实现放在 lib/sync-protocol.js 里（那边有单测），
  * 这里只是转发，免得两份实现走偏。
  */
 function computeMinimalEdit(oldText, newText) {
-  return computeMinimalEditSync(oldText, newText);
+  return computeMinimalEditForDocument(oldText, newText);
 }
 
 /** 数字加千分位 */
@@ -196,16 +197,41 @@ function editorHtml(webview, extensionUri) {
   const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'moge-editor.css'));
   const monacoCssUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'monaco', 'monaco.esm.css'));
   const mdCssUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'markdown.css'));
+  /* KaTeX 运行时（media/vendor/katex/）不在页面里静态引用 —— 由 media/katex-loader.js
+     按需动态加载。这里只把浏览器可访问的绝对地址交给页面，供加载器用。 */
+  const katexBaseUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'vendor', 'katex'));
+  const katexBaseHref = katexBaseUri.toString().replace(/\/+$/, '') + '/';
+  /* 页面 CSP 里 font-src 要放行 KaTeX 字体的来源。真实 VS Code webview 里
+     asWebviewUri 给出的就是 cspSource 那个源；万一它给的是别的源（比如本地端口），
+     把那个 origin 也加进去，免得字体被 CSP 拦掉。 */
+  const katexFontOrigin = (() => {
+    try {
+      return new URL(katexBaseHref).origin;
+    } catch (_) {
+      return '';
+    }
+  })();
+  const katexFontSource =
+    katexFontOrigin && katexFontOrigin !== 'null' && katexFontOrigin !== webview.cspSource
+      ? katexFontOrigin
+      : '';
   /* 扫描器放在 lib/ 下（和 Node 侧共用一份），webview 直接引它 */
   const mdScanUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'lib', 'markdown.js'));
   const mdViewUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'markdown-view.js'));
+  /* 富文本粘贴 → Markdown 的转换器（lib/paste-md.js）。
+     跟 markdown.js 一样是「双模式」文件（CommonJS + <script> 全局），
+     所以用普通 <script src> 引入 —— ESM import 会因为 `module` 未定义而失败，
+     fetch + new Function 又会被 CSP 的 script-src（没有 unsafe-eval）拦掉。 */
+  const pasteMdUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'lib', 'paste-md.js'));
   const n = nonce();
   const csp = [
     "default-src 'none'",
     /* 放行远程图片：markdown 文档里的图片 URL 由文档内容决定 */
     `img-src ${webview.cspSource} data: https: http:`,
     `style-src ${webview.cspSource} 'unsafe-inline'`,
-    `font-src ${webview.cspSource} data:`,
+    /* 放行 KaTeX 字体的来源：通常就是 webview.cspSource；katexFontSource 只在
+       asWebviewUri 给出别的源时才非空。 */
+    `font-src ${katexFontSource ? `${webview.cspSource} ${katexFontSource}` : webview.cspSource} data:`,
     `script-src ${webview.cspSource} 'nonce-${n}'`,
     `worker-src ${webview.cspSource} blob:`,
     `connect-src ${webview.cspSource} blob:`,
@@ -224,9 +250,11 @@ function editorHtml(webview, extensionUri) {
 </head>
 <body>
 <div id="moge-host" class="moge-host"></div>
+<script nonce="${n}">window.__MOGE_KATEX_BASE__ = ${JSON.stringify(katexBaseHref)};</script>
 <script nonce="${n}" src="${countUri}"></script>
 <script nonce="${n}" src="${mdScanUri}"></script>
 <script nonce="${n}" src="${mdViewUri}"></script>
+<script nonce="${n}" src="${pasteMdUri}"></script>
 <script nonce="${n}" type="module" src="${scriptUri}"></script>
 </body>
 </html>`;
@@ -276,6 +304,15 @@ class EditorSession {
     this.stats = computeStats(document.getText());
     this.lastWords = null;
     this.spaceRatio = null;
+    /*
+     * 会话 epoch：主进程生成一个随机值，随 init 下发给当前 webview。
+     * webview 重载后旧脚本可能在卸载前把 edit 延迟到新 ready 之后才送达；
+     * 只认当前 epoch 的 edit，旧 epoch 的直接丢弃，避免把旧文本盖到新会话上。
+     */
+    this.epoch = nonce();
+    this.ready = false;
+    /* 当前 webview 是否已经收到 init（用于对账与状态判断） */
+    this.lastSentText = null;
 
     panel.webview.onDidReceiveMessage((msg) => this.onMessage(msg), null, this.disposables);
     panel.onDidChangeViewState(
@@ -388,8 +425,10 @@ class EditorSession {
   postDocText(text) {
     this.post({
       type: 'docText',
-      text,
+      /* 必须是 LF 规范化文本：Monaco 的 getValue() 返回 LF；主进程 getText() 带 CRLF */
+      text: normalizeEol(text),
       eol: this.document.eol,
+      epoch: this.epoch,
       selection: this.selection,
       baseUri: this.baseUri(),
     });
@@ -413,16 +452,40 @@ class EditorSession {
     if (!msg || typeof msg !== 'object') return;
     switch (msg.type) {
       case 'ready':
+        /*
+         * 每次 ready 都下发当前文档真实文本（LF）。同一个 EditorSession 下
+         * webview 重载时沿用同一个 epoch，旧脚本在重载前的迟到 edit 属于同一
+         * 次编辑历史，仍可安全写入；新会话由 webview 侧缓冲 + initAck 对账。
+         */
+        this.ready = true;
+        this.lastSentText = normalizeEol(this.document.getText());
         this.post({
           type: 'init',
-          text: this.document.getText(),
+          text: this.lastSentText,
           eol: this.document.eol,
+          epoch: this.epoch,
           settings: this.webviewSettings(),
           themeKind: currentThemeKind(),
           baseUri: this.baseUri(),
         });
         break;
+      case 'initAck':
+        /*
+         * webview 初始化完成（含它在 init 前缓冲的本地编辑）。只认当前 epoch。
+         * 若缓冲里有编辑，那就把它当作一份最新全文写进文档；否则做一次对账：
+         * 万一 init 之后文档又被外部改过，重新推一份全文给 webview。
+         */
+        if (msg.epoch !== this.epoch) break;
+        if (typeof msg.text === 'string') {
+          await this.applyText(msg.text);
+        } else {
+          const now = normalizeEol(this.document.getText());
+          if (now !== this.lastSentText) this.postDocText(now);
+        }
+        break;
       case 'edit':
+        /* 只接受带当前会话 epoch 的 edit；旧会话的迟到消息丢弃 */
+        if (msg.epoch !== this.epoch) break;
         await this.applyText(String(msg.text == null ? '' : msg.text));
         break;
       case 'openSettings':
@@ -503,9 +566,16 @@ class EditorSession {
 
   /** 真正写一次文档 */
   async applyTextNow(newText) {
-    const cur = this.document.getText();
-    if (cur === newText) return;
-    const edit = computeMinimalEdit(cur, newText);
+    const raw = this.document.getText();
+    const curLf = normalizeEol(raw);
+    const incomingLf = normalizeEol(newText);
+    /*
+     * 两边先统一到 LF 再比较/算 diff：webview 的 Monaco 给的是 LF 规范化文本，
+     * 而 document.getText() 返回文档真实 EOL（CRLF 文件带 \r\n）。直接比较会在
+     * 第一个 \r 处断掉、把一次按键变成整篇替换，还可能把 \r\n 改成 \n。
+     */
+    if (curLf === incomingLf) return;
+    const edit = computeMinimalEditForDocument(raw, incomingLf, this.document.eol);
     if (!edit) return;
     const range = new vscode.Range(
       this.document.positionAt(edit.startOffset),
@@ -514,7 +584,8 @@ class EditorSession {
     const wsEdit = new vscode.WorkspaceEdit();
     wsEdit.replace(this.document.uri, range, edit.text);
     // 先认领这次写入：文档变更事件回来时靠它判断「这是我自己写的」
-    this.appliedQueue.push(newText);
+    /* 认领时存 LF 规范化文本（文档事件里 getText() 会带真实 EOL） */
+    this.appliedQueue.push(incomingLf);
     let ok = false;
     try {
       ok = await vscode.workspace.applyEdit(wsEdit);
@@ -522,9 +593,19 @@ class EditorSession {
       ok = false;
     }
     if (!ok) {
-      const i = this.appliedQueue.indexOf(newText);
+      const i = this.appliedQueue.indexOf(incomingLf);
       if (i >= 0) this.appliedQueue.splice(i, 1);
       this.postDocText(this.document.getText());
+    } else {
+      /*
+       * 文档事件可能在 applyEdit 返回前就已触发，onDocumentChanged 已更新
+       * lastSentText；这里再按最终文本对一次账，保证 webview 看到的是最新文。
+       */
+      const finalLf = normalizeEol(this.document.getText());
+      if (this.lastSentText !== null && finalLf !== this.lastSentText) {
+        this.postDocText(finalLf);
+      }
+      this.lastSentText = finalLf;
     }
     this.scheduleStats();
   }
@@ -549,14 +630,24 @@ class EditorSession {
   /** 文档被改动 → 判断是自己写的还是外部改的 */
   onDocumentChanged() {
     const cur = this.document.getText();
-    const idx = this.appliedQueue.indexOf(cur);
+    /* 认领队列和推回 webview 都使用 LF 规范化文本；文档 getText() 带真实 EOL */
+    const curLf = normalizeEol(cur);
+    const idx = this.appliedQueue.indexOf(curLf);
     if (idx >= 0) {
       this.appliedQueue.splice(0, idx + 1);
-    } else {
-      // 外部改动（撤销 / 另一个编辑器 / Git 操作）：把全文推回 webview
-      this.appliedQueue.length = 0;
-      this.postDocText(cur);
+      /*
+       * 自己写入触发的文档事件：不要立刻推回 webview —— 文档事件可能先于
+       * applyEdit 的 Promise 返回，此时 webview 已经持有这份文本；推回会
+       * 把「自己写的」误判成外部改动（并打断 commit 节奏）。
+       */
+      this.lastSentText = curLf;
+      this.scheduleStats();
+      return;
     }
+    // 外部改动（撤销 / 另一个编辑器 / Git 操作）：把全文推回 webview
+    this.appliedQueue.length = 0;
+    this.postDocText(curLf);
+    this.lastSentText = curLf;
     this.scheduleStats();
   }
 }
@@ -710,7 +801,7 @@ class MogeEditorProvider {
   async resolveCustomTextEditor(document, webviewPanel, _token) {
     /*
      * 本地资源根：
-     *   · media/       —— 编辑器资源
+     *   · media/       —— 编辑器资源（含 KaTeX：media/vendor/katex/）
      *   · 扩展根目录    —— lib/（扫描器和 Node 侧共用一份）
      *   · 文档所在目录  —— markdown 里相对路径的图片（![](img/a.png））要靠它加载，
      *                    不在白名单里 webview 会拒绝读本地文件
@@ -721,6 +812,9 @@ class MogeEditorProvider {
       vscode.Uri.joinPath(this.extensionUri, 'media'),
       this.extensionUri,
     ];
+    /* KaTeX（media/vendor/katex/）：本来就被上面的 media/ 与扩展根目录覆盖，
+       这里显式列出，以后调整白名单时不会误删公式字体。 */
+    roots.push(vscode.Uri.joinPath(this.extensionUri, 'media', 'vendor', 'katex'));
     const docDir = documentDirectory(document.uri);
     if (docDir) {
       roots.push(docDir);

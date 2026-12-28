@@ -352,6 +352,14 @@
     "check:webview": "node scripts/run-electron-check.js",
     "package": "npm run sync && node scripts/package.js"
   },
+  "thirdParty": {
+    "katex": {
+      "version": "0.19.4",
+      "license": "MIT",
+      "fontLicense": "SIL OFL 1.1",
+      "note": "运行时已裁剪并提交到 media/vendor/katex/（仅 woff2 字体）。许可文件随包：media/vendor/katex/LICENSE、media/vendor/katex/ThirdPartyNotices.txt。"
+    }
+  },
   "devDependencies": {
     "@types/node": "^20.19.43",
     "@types/vscode": "^1.150.0",
